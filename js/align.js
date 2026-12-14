@@ -49,12 +49,12 @@ export function openAlign({ engine, ctx, song, key, color, name, others, message
     engine.position = 0;
     engine.setRate(rate);
     for (const [id, m] of mixer) engine.setMix(id, m);
-    if (!saved && engine.channels.get(key) === ch) engine.setChannel(key, { buffer: ch.buffer, delay: ch.delay, ...before });
+    if (!saved && engine.channels.get(key) === ch) engine.setChannel(key, { buffer: ch.buffer, delay: ch.delay, shift: ch.shift, fixed: ch.fixed, ...before });
   } });
 
   function apply() {
     clearTimeout(timer);
-    timer = setTimeout(() => engine.setChannel(key, { buffer: ch.buffer, delay: ch.delay, offset, cut }), 60);
+    timer = setTimeout(() => engine.setChannel(key, { buffer: ch.buffer, delay: ch.delay, shift: ch.shift, fixed: ch.fixed, offset, cut }), 60);
   }
   function move(s) { offset += s; apply(); }
   function toggle() {

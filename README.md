@@ -5,6 +5,7 @@ A small free app for bands that rehearse at a distance. Everybody records a part
 - Songs, set lists, and several versions of every part
 - Mixer with volume, pan, mute, solo and shared mixes
 - Speed from 50% to 150% without changing the pitch, and looping
+- Everybody can listen and record in their own key; the app transposes each track for each listener
 - Click with tempo, count-in and its own volume
 - Takes audio and video files; only the sound is kept
 - Clap along with the count-in and the app lines your track up by itself

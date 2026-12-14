@@ -98,7 +98,21 @@ var ACTIONS = {
       s.countBars = Math.round(num_(a.countBars, 0, 8, 2));
       s.click = ['all', 'count', 'off'].indexOf(a.click) >= 0 ? a.click : 'all';
       if (isNew) { s.tracks = []; s.mixes = []; s.createdAt = now_(); }
+      var moved = Math.round(num_(a.moveBy, -11, 11, 0));
+      if (moved) { // the band plays the song in a new key: recordings and personal keys keep their real pitch
+        s.tracks.forEach(function (t) { t.shift = shift_((t.shift || 0) - moved); });
+        Object.keys(s.keys || {}).forEach(function (id) { s.keys[id] = shift_(s.keys[id] - moved); });
+      }
       if (s.folderId && oldTitle !== s.title) patchMeta_(s.folderId, { name: fileName_(s.title) });
+    });
+  },
+
+  /** The key one member likes to hear the song in: semitones from the key of the song. */
+  saveKey: function (a) {
+    return change_(function (db) {
+      var s = find_(db.songs, a.songId, 'Song'), m = find_(db.members, a.memberId, 'Band member');
+      if (!s.keys) s.keys = {};
+      s.keys[m.id] = shift_(a.shift);
     });
   },
 
@@ -136,6 +150,7 @@ var ACTIONS = {
           id: trackId, fileId: fileId, memberId: m.id, part: part, version: version,
           notes: text_(a.notes, 500), duration: num_(a.duration, 0, 36000, 0),
           offset: num_(a.offset, -3600, 3600, 0), cut: num_(a.cut, 0, 3600, 0),
+          shift: shift_(a.shift), fixed: !!a.fixed,
           stereo: !!a.stereo, createdAt: now_()
         });
         patchMeta_(fileId, {
@@ -154,6 +169,8 @@ var ACTIONS = {
       var t = find_(find_(db.songs, a.songId, 'Song').tracks, a.id, 'Track');
       if ('offset' in a) t.offset = num_(a.offset, -3600, 3600, 0);
       if ('cut' in a) t.cut = num_(a.cut, 0, 3600, 0);
+      if ('shift' in a) t.shift = shift_(a.shift);
+      if ('fixed' in a) t.fixed = !!a.fixed;
       if ('notes' in a) t.notes = text_(a.notes, 500);
     });
   },
@@ -299,6 +316,13 @@ function newId_() { return Utilities.getUuid().replace(/-/g, '').slice(0, 12); }
 function newKey_() { return (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, '').slice(0, 40); }
 function now_() { return new Date().toISOString(); }
 function fileName_(s) { return String(s).replace(/[\\\/:*?"<>|]/g, ' ').replace(/\s+/g, ' ').trim() || 'Untitled'; }
+/** Semitones from the key of the song, folded into one octave: −6…+6. */
+function shift_(v) {
+  var n = Math.round(num_(v, -24, 24, 0));
+  while (n > 6) n -= 12;
+  while (n < -6) n += 12;
+  return n;
+}
 function folderName_(band) { return fileName_(band) + ' Songs'; }
 function text_(v, max, required) {
   var s = String(v === undefined || v === null ? '' : v).trim().slice(0, max);

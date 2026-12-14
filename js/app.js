@@ -1,6 +1,7 @@
 import { h, $, toast, busy, dialog, ask, field, copy, shortDate, COLORS } from './ui.js';
 import * as api from './api.js';
 import { S, APP, bandName, member, save } from './store.js';
+import { ALL_KEYS, keyDistance, tidyKey } from './keys.js';
 import { openSong, closeSong, songUpdated, onSongEvents } from './song.js';
 
 const app = $('#app');
@@ -82,7 +83,7 @@ function songDialog(song) {
   const s = song || { title: '', key: '', notes: '', bpm: 100, beats: 4, countBars: 2, click: 'all' };
   const num = (value, min, max, step = 1) => h('input', { type: 'number', value, min, max, step, required: true, inputMode: 'decimal' });
   const f = {
-    title: h('input', { value: s.title, required: true, maxLength: 100 }), key: h('input', { value: s.key, maxLength: 20, placeholder: 'B♭ minor' }),
+    title: h('input', { value: s.title, required: true, maxLength: 100 }), key: h('select', { value: tidyKey(s.key) }, [...new Set(['', ...ALL_KEYS, tidyKey(s.key)])].map(k => h('option', { value: k }, k || 'Not set'))),
     bpm: num(s.bpm, 30, 300, 'any'), beats: num(s.beats, 1, 12), countBars: num(s.countBars, 0, 8), notes: h('textarea', { value: s.notes, placeholder: 'Form, chords, links…' })
   };
   const btn = h('button.primary', song ? 'Save' : 'Add song');
@@ -90,8 +91,15 @@ function songDialog(song) {
     e.preventDefault();
     const tempo = +f.bpm.value !== s.bpm || +f.beats.value !== s.beats || +f.countBars.value !== s.countBars;
     if (song?.tracks.length && tempo && !await ask('Change the click?', `The tracks were recorded to the old click (${s.bpm} BPM) and will not follow the new one. To play the song slower or faster, use Speed instead.`, 'Change it')) return;
+    let moveBy = 0;
+    const distance = keyDistance(s.key, f.key.value);
+    if (song?.tracks.length && distance) {
+      const answer = await askKeyChange(tidyKey(s.key), f.key.value);
+      if (!answer) return;
+      if (answer === 'move') moveBy = distance;
+    }
     const values = Object.fromEntries(Object.entries(f).map(([k, el]) => [k, el.value]));
-    const r = await busy(btn, 'Saving…', () => save('saveSong', { id: song?.id, click: s.click, ...values }));
+    const r = await busy(btn, 'Saving…', () => save('saveSong', { id: song?.id, click: s.click, moveBy, ...values }));
     if (!r) return;
     d.close();
     if (song) songUpdated(); else go({ song: r.songs.at(-1).id });
@@ -101,6 +109,16 @@ function songDialog(song) {
     if (!await ask(`Delete “${song.title}”?`, 'The song and all its tracks will disappear for everybody. The files go to the trash on Google Drive, where they stay for 30 days.', 'Delete song')) return;
     if (await busy(btn, 'Deleting…', () => save('deleteSong', { id: song.id }))) { d.close(); go({}); }
   } }, 'Delete song'), h('button', { type: 'button', onclick: () => d.close() }, 'Cancel'), btn)));
+}
+
+function askKeyChange(from, to) {
+  return new Promise(resolve => {
+    let answer = null;
+    const pick = (value, label, cls = 'button') => h(cls, { type: 'button', onclick: () => { answer = value; d.close(); } }, label);
+    const d = dialog(h('div.body', h('h2', `From ${from} to ${to}`), h('p', `Does the band now play this song in ${to}? Then the recordings are moved to the new key for everybody.`),
+      h('p', `Or was ${from} a mistake, and the recordings were in ${to} all along? Then they stay as they are.`),
+      h('div.end', pick(null, 'Cancel'), pick('name', 'It was a mistake'), pick('move', `Move the song to ${to}`, 'button.primary'))), { onclose: () => resolve(answer) });
+  });
 }
 
 // ---- set lists ----
