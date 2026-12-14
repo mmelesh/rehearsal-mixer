@@ -50,10 +50,9 @@ input[type=range]::-moz-range-thumb { width: 16px; height: 28px; border-radius: 
 .tabs button[aria-current] { color: var(--ink); background: var(--panel); }
 .me { --c: var(--white); background: var(--c); border-color: var(--c); color: #0d0f10; min-height: 36px; }
 .list { display: grid; gap: 1px; background: var(--line); border-block: 1px solid var(--line); margin: 18px 0; }
-.item { display: flex; align-items: center; gap: 14px; background: var(--desk); padding: 12px 4px; min-height: 64px; }
-.item > button.open { all: unset; cursor: pointer; flex: 1; min-width: 0; display: grid; gap: 2px; touch-action: manipulation; }
-.item > button.opena { color: var(--cyan); }
-:focus-visible { outline: 2px solid var(--cyan); outline-offset: 4px; }
+.item { display: flex; align-items: center; gap: 14px; background: var(--desk); padding: 0 4px; min-height: 64px; }
+.item > button.open { all: unset; box-sizing: border-box; cursor: pointer; padding: 12px 0; align-self: stretch; align-content: center; flex: 1; min-width: 0; display: grid; gap: 2px; touch-action: manipulation; }
+.item > button.open:focus-visible { outline: 2px solid var(--cyan); outline-offset: 4px; }
 .item .name { font: 650 22px/1.15 var(--cond); overflow-wrap: anywhere; } .item button.open:hover .name { color: var(--cyan); }
 .who { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; } .who span, .chip { --c: var(--white); background: var(--c); color: #0d0f10; border-radius: 3px; padding: 1px 7px; font: 650 15px/1.4 var(--cond); }
 .pos { width: 26px; text-align: right; color: var(--dim); font: 650 20px var(--cond); }
@@ -68,15 +67,12 @@ input[type=range]::-moz-range-thumb { width: 16px; height: 28px; border-radius: 
 .playbtn { width: 64px; min-height: 52px; background: var(--raised); font-size: 22px; padding: 0; } .playbtn.on { background: var(--play); border-color: var(--play); color: #07150e; }
 .clock { font: 650 30px/1 var(--cond); font-variant-numeric: tabular-nums; min-width: 92px; } .clock small { display: block; font-size: 15px; font-weight: 500; color: var(--dim); margin-top: 3px; }
 .speed { display: grid; grid-template-columns: auto minmax(110px, 190px) 54px; align-items: center; gap: 10px; } .speed b { font: 650 20px var(--cond); font-variant-numeric: tabular-nums; }
-.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; } .seg button { border: 0; border-radius: 0; min-height: 36px; padding: 0 11px; font-size: 16px; background: none; color: var(--dim); } .seg button[aria-pressed=true] { background: var(--ink); color: #0d0f10; } .seg buttona { color: var(--cyan); }
-:focus-visible { outline-offset: -3px; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; } .seg button { border: 0; border-radius: 0; min-height: 36px; padding: 0 11px; font-size: 16px; background: none; color: var(--dim); } .seg button[aria-pressed=true] { background: var(--ink); color: #0d0f10; } .seg button:focus-visible { outline-offset: -3px; }
 .desk { position: relative; margin: 0 0 20px; }
 .ch { --c: var(--white); display: grid; grid-template-columns: 176px minmax(0, 1fr) 330px; gap: 0 14px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line); }
 .strip { background: var(--c); color: #0d0f10; border-radius: 5px; padding: 6px 8px 6px 10px; min-height: 60px; display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 0 4px; }
-.strip .part { font: 750 21px/1.1 var(--cond); overflow-wrap: anywhere; } .strip select { grid-column: 1 / -1; all: unset; font: 550 15px/1.35 var(--cond); cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; max-width: 150px; } .strip selecta { color: var(--cyan); }
-:focus-visible { outline: 2px solid #0d0f10; } .strip select option { background: var(--panel); color: var(--ink); }
-.strip button { all: unset; cursor: pointer; width: 32px; height: 32px; text-align: center; font-size: 20px; line-height: 30px; border-radius: 5px; } .strip button:hover { background: #0002; } .strip buttona { color: var(--cyan); }
-:focus-visible { outline: 2px solid #0d0f10; }
+.strip .part { font: 750 21px/1.1 var(--cond); overflow-wrap: anywhere; } .strip select { grid-column: 1 / -1; all: unset; font: 550 15px/1.35 var(--cond); cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; max-width: 150px; } .strip select:focus-visible { outline: 2px solid #0d0f10; } .strip select option { background: var(--panel); color: var(--ink); }
+.strip button { all: unset; cursor: pointer; width: 32px; height: 32px; text-align: center; font-size: 20px; line-height: 30px; border-radius: 5px; } .strip button:hover { background: #0002; } .strip button:focus-visible { outline: 2px solid #0d0f10; }
 .ch.off .strip { opacity: .42; } .ch.off .wave, .ch.off .faders { opacity: .25; pointer-events: none; }
 .wave { position: relative; height: 60px; background: #0d0f10; border-radius: 5px; overflow: hidden; cursor: pointer; touch-action: pan-y; } .wave canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 .wave .msg { position: absolute; inset: 0; display: grid; place-items: center; color: var(--dim); font-size: 14px; }
@@ -109,5 +105,5 @@ dialog.wide { width: min(1000px, calc(100vw - 16px)); } dialog form, dialog .bod
   .cols { grid-template-columns: 1fr; } .transport { gap: 10px 14px; } .speed { flex: 1 1 260px; grid-template-columns: auto 1fr 48px; }
   .wave { height: 48px; }
 }
-@media (max-width: 560px) { .brand { flex: 1 0 100%; } .tabs button { padding: 0 11px; } .songhead h1 { flex: 1 0 100%; } .item:has(.tools) { flex-wrap: wrap; gap: 6px 10px; } .item:has(.tools) .who { order: 5; flex: 1 0 100%; max-width: none; justify-content: flex-start; padding-left: 36px; } .two, .three { grid-template-columns: 1fr 1fr; } dialog { padding: 16px; } .who { max-width: 110px; } }
+@media (max-width: 560px) { .brand { flex: 1 0 100%; } .tabs button { padding: 0 11px; } .songhead h1 { flex: 1 0 100%; } .item:has(.tools) { flex-wrap: wrap; gap: 6px 10px; } .item:has(.tools) .who { order: 5; padding-bottom: 12px; flex: 1 0 100%; max-width: none; justify-content: flex-start; padding-left: 36px; } .two, .three { grid-template-columns: 1fr 1fr; } dialog { padding: 16px; } .who { max-width: 110px; } }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
