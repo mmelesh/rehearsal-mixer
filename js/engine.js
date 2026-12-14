@@ -26,6 +26,7 @@ export class Engine {
     this.groups = [];
     this.loop = null;
     this.position = 0;
+    this.planned = 0; // length of the arrangement in seconds
     this.home = 0; // where the song waits after it has ended
     this.playing = false;
     this.passes = [];
@@ -138,7 +139,7 @@ export class Engine {
     }
     const L = this.loop;
     if (L && (from < L.a - 0.02 || from >= L.b - 0.02)) from = L.a;
-    const end = L ? L.b : Math.max(this.length, this.clickOnlyLength());
+    const end = L ? L.b : this.songEnd;
     if (from >= end) from = 0;
     this.playing = true;
     this.passes = [];
@@ -153,7 +154,9 @@ export class Engine {
     for (const { input, middle, out } of this.groups) { input.disconnect(); middle?.disconnect(); out.disconnect(); }
     this.groups = [];
   }
-  clickOnlyLength() { return this.length > 0 || this.click.mode === 'off' ? 0 : 600; }
+  /** A song lasts as long as its tracks or its arrangement, whichever is longer. */
+  get songEnd() { return Math.max(this.length, this.planned, this.clickOnlyLength()); }
+  clickOnlyLength() { return this.length > 0 || this.planned > 0 || this.click.mode === 'off' ? 0 : 600; }
 
   tick() {
     const t = this.ctx.currentTime - this.latency;
@@ -189,7 +192,7 @@ export class Engine {
     const { mode, bpm, beats, countBars } = this.click;
     if (mode !== 'off') {
       const beat = 60 / bpm, last = mode === 'count' ? countBars * beats : Infinity;
-      const stopAt = Math.min(to, mode === 'count' ? Infinity : Math.max(this.length, this.clickOnlyLength()));
+      const stopAt = Math.min(to, mode === 'count' ? Infinity : this.songEnd);
       for (let k = Math.max(0, Math.ceil(from / beat - 1e-6)); k < last && k * beat < stopAt - 1e-6; k++) {
         const node = ctx.createBufferSource();
         node.buffer = this.clickSound(k % beats === 0);

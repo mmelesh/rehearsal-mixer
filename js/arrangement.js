@@ -29,8 +29,8 @@ export class ChordsPanel {
     this.section = h('div', this.arrangement, this.chords);
     this.big = h('div.cue.bigchords', { hidden: true });
     if (this.harmony) this.buildLine();
-    this.segments = this.plan.length ? this.harmony.blocks.map(b => h('button', { color: this.colorOf(b), title: `${this.titleOf(b)}, ${barsText(b.length)}`, onclick: () => this.seekBar(b.at) }, this.titleOf(b))) : [];
-    this.stripWave.replaceChildren(...this.segments);
+    this.segments = this.plan.length ? this.harmony.blocks.map(b => h('button', { color: this.colorOf(b), title: `${this.titleOf(b)}, ${barsText(b.length)}`, onclick: () => this.seekBar(b.at) }, h('span', this.titleOf(b)))) : [];
+    this.stripWave.replaceChildren(this.stripTrack = h('div.track', this.segments));
     this.paintKey();
     if (page.bigOpen) this.showBig(true);
   }
@@ -141,10 +141,17 @@ export class ChordsPanel {
     look.replaceChildren(...bars.slice(0, 16).flatMap((slots, i) => [...(i ? [h('span.dim', '|')] : []), ...slots.map(one)]));
   }
 
-  /** Lays the parts out above the tracks; span is the length of the picture in seconds. */
+  /** Lays the parts out above the tracks; span is the length of the visible window in seconds. */
   placeStrip(span) {
     const { bar, musicStart } = countIn(this.page.song);
     this.segments.forEach((el, i) => { const b = this.harmony.blocks[i]; el.style.left = `${(musicStart + b.at * bar) / span * 100}%`; el.style.width = `${b.length * bar / span * 100}%`; });
+  }
+
+  /** Moves the parts with the window. The name of a part that began earlier stays readable at the left edge. */
+  moveStrip(view, seconds, width) {
+    const { bar, musicStart } = countIn(this.page.song), px = t => t / seconds * width;
+    this.stripTrack.style.transform = `translateX(${-px(view)}px)`;
+    this.segments.forEach((el, i) => { const b = this.harmony.blocks[i], hidden = px(view - musicStart - b.at * bar); el.firstChild.style.transform = hidden > 0 ? `translateX(${Math.min(hidden, px(b.length * bar))}px)` : ''; });
   }
 
   editPlan() {
@@ -287,16 +294,17 @@ export class ChordsPanel {
   /** Called for every frame: t is the song time that is heard now. */
   update(t, playing) {
     if (!this.harmony) return;
-    const { bar, musicStart } = countIn(this.page.song), position = (t - musicStart) / bar + 0.002, { now, next, bar: written, block, nextBlock } = this.harmony.at(position);
-    const state = `${now?.at} ${next?.at} ${Math.floor(position)} ${written?.at} ${block?.index} ${playing}`;
+    const { bar, musicStart } = countIn(this.page.song), position = (t - musicStart) / bar + 0.002, { now, bar: written, block, nextBlock } = this.harmony.at(position);
+    const state = `${now?.at} ${Math.floor(position)} ${written?.at} ${block?.index} ${playing}`;
     if (state === this.state) return;
     this.state = state;
+    const next = this.harmony.upcoming(position);
     const inBlock = block ? Math.floor(position - block.at) : 0, left = block ? Math.ceil(block.at + block.length - position) : 0;
     const place = position < 0 ? 'Count-in' : block ? `bar ${inBlock + 1} of ${block.length}` : written ? `bar ${Math.floor(position) + 1}` : this.plan.length ? 'After the end' : '';
     const soon = nextBlock && (position < 0 || left <= 4) ? `${position < 0 ? 'First' : left === 1 ? 'Next bar' : `In ${left} bars`}: ${this.titleOf(nextBlock)}` : '';
     for (const el of [this.noteEl, this.bigNote]) { el.textContent = block ? this.titleOf(block) : ''; el.hidden = !block; el.style.setProperty('--c', `var(--${block ? this.colorOf(block) : 'white'})`); }
     for (const el of [this.nowEl, this.bigNow]) el.replaceChildren(now ? this.symbol(now) : h('span.chord.dim', '–'));
-    for (const el of [this.nextEl, this.bigNext]) el.replaceChildren(...(next ? [h('span.arrow', '→ '), this.symbol(next)] : []));
+    for (const el of [this.nextEl, this.bigNext]) el.replaceChildren(...(next.length ? [h('span.arrow', '→'), ...next.map(e => this.symbol(e))] : []));
     this.placeEl.textContent = this.bigPlace.textContent = place;
     this.soonEl.textContent = this.bigSoon.textContent = soon;
     this.bigPlay.textContent = playing ? 'Stop' : 'Play';

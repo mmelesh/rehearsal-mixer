@@ -225,6 +225,17 @@ export class Harmony {
     const b = find(this.blocks, bar), block = sounding(this.blocks[b], bar);
     return { now, next: this.events[k] || null, bar: sounding(this.bars[find(this.bars, bar)], bar), block, nextBlock: this.blocks[b + 1] || null };
   }
+  /** What to prepare for: the next chord of this bar, or else all chords of the next bar, also when they stay the same. */
+  upcoming(bar) {
+    const { now, block, next } = this.at(bar), start = block ? block.at : 0, at = bar < 0 ? 0 : start + Math.floor(bar - start + 1e-6) + 1, end = block ? Math.min(at, block.at + block.length) : at;
+    if (bar >= 0) {
+      const inside = this.events.slice(find(this.events, bar) + 1).find(e => e.at > bar + 1e-6);
+      if (inside && inside.at < end - 1e-6 && !(now && sameChord(inside.chord, now.chord) && inside.key === now.key)) return [inside];
+    }
+    this.reach(end + 1);
+    const chords = this.slotsAt(end).filter(x => !x.hold);
+    return chords.some(x => x.chord) ? chords : now ? [] : next ? [next] : [];
+  }
   /** Where in the song a written bar is played: in this block or round if possible, otherwise the next time, otherwise the first. */
   whereIs(measure, from) {
     this.reach(from + 1);

@@ -4,6 +4,7 @@ import { S, save, member, bandName, instrumentsOf } from './store.js';
 import { Engine } from './engine.js';
 import { importRecording, normalize, encodeMp3, mp3Delay, findClaps } from './audiofile.js';
 import { openAlign } from './align.js';
+import { Timeline } from './timeline.js';
 import { ChordsPanel } from './arrangement.js';
 import { countIn, cueAt } from './countin.js';
 import { Metronome } from './metronome.js';
@@ -78,6 +79,7 @@ class Page {
     this.setHome();
     engine.position = engine.home;
     engine.loop = null;
+    this.timeline = new Timeline(this);
     this.resize = new ResizeObserver(() => this.paintWaves());
     this.onkey = e => {
       if (e.code !== 'Space' || e.target.closest('input:not([type=range]), textarea, select, button, summary, dialog')) return;
@@ -85,7 +87,8 @@ class Page {
       this.toggle();
     };
     addEventListener('keydown', this.onkey);
-    const frame = () => { this.paintHead(); this.raf = requestAnimationFrame(frame); };
+    let last = performance.now();
+    const frame = now => { const dt = Math.min(0.1, Math.max(0, (now - last) / 1000)); last = now; this.paintHead(); this.timeline.tick(engine.now(), engine.playing, dt); this.raf = requestAnimationFrame(frame); };
     this.raf = requestAnimationFrame(frame);
   }
   close() {
@@ -93,18 +96,20 @@ class Page {
     clearTimeout(this.rateTimer);
     clearTimeout(this.keyTimer);
     this.flushKey();
+    this.root.classList.remove('picking');
     this.resize.disconnect();
     removeEventListener('keydown', this.onkey);
     this.lock?.release();
   }
   get time() { return engine.now(); }
   get trackEnd() { return engine.length; }
+  get loop() { return engine.loop; }
   updated() { songUpdated(); }
   get beat() { return 60 / this.song.bpm; }
   get bar() { return this.beat * this.song.beats; }
   get musicStart() { return countIn(this.song).musicStart; }
   /** For listening one bar of count-in is enough. The whole of it is played for recording, or while there is nothing else. */
-  setHome() { engine.home = this.song.tracks.length ? Math.max(0, this.musicStart - this.bar) : 0; }
+  setHome() { engine.planned = this.chords?.planBars ? this.musicStart + this.chords.planBars * this.bar : 0; engine.home = this.song.tracks.length ? Math.max(0, this.musicStart - this.bar) : 0; }
   get span() { return Math.max(engine.length, this.musicStart + Math.max(8, this.chords?.planBars || 0) * this.bar); }
   ch(key) { return this.mix.channels[key] ??= { on: true, version: null, volume: 1, pan: 0, mute: false, solo: false }; }
   chosen(g) { const v = this.ch(g.key).version; return g.versions.find(t => t.id === v) || g.versions[0]; }
@@ -126,10 +131,12 @@ class Page {
     this.keyList = h('select.keyname', { 'aria-label': 'Key you hear', onchange: () => this.setTranspose(+this.keyList.value) });
     this.keyDown = h('button', { 'aria-label': 'Half a tone lower', onclick: () => this.setTranspose(this.transpose - 1) }, '−');
     this.keyUp = h('button', { 'aria-label': 'Half a tone higher', onclick: () => this.setTranspose(this.transpose + 1) }, '+');
-    this.loopBtns = h('div.seg', h('button', { onclick: () => this.mark('a'), title: 'Loop starts here' }, 'A'), h('button', { onclick: () => this.mark('b'), title: 'Loop ends here' }, 'B'), h('button', { onclick: () => this.setLoop(null), title: 'Play the whole song again' }, 'Clear'));
+    this.loopPick = h('button', { onclick: () => this.pickLoop(), title: 'Choose bars to repeat' }, 'Loop bars');
+    this.loopBtns = h('div.seg', this.loopPick, h('button', { onclick: () => this.mark('a'), title: 'Loop starts here' }, 'A'), h('button', { onclick: () => this.mark('b'), title: 'Loop ends here' }, 'B'), h('button', { onclick: () => this.setLoop(null), title: 'Play the whole song again' }, 'Clear'));
     const ruler = this.ruler();
     this.cue = this.cueScreen();
     this.chords = new ChordsPanel(this);
+    this.timeline.attach(this.chords.stripWave, { tap: false });
     this.root.replaceChildren(
       h('header.top', h('button.quiet', { onclick: () => go(set ? { set: set.id } : {}) }, set ? `← ${set.name}` : '← Songs'), h('span.grow', ''), near(-1) || '', near(1) || ''),
       h('div.songhead', h('h1', song.title), h('span.dim.grow.num', [tidyKey(song.key), `${song.bpm} BPM`].filter(Boolean).join(' · ')), h('button', { onclick: () => editSong(song) }, 'Details'), h('button.primary', { onclick: () => this.upload() }, 'Add track')),
@@ -146,27 +153,12 @@ class Page {
     this.paintWaves();
   }
   ruler() {
-    this.rulerCanvas = h('canvas');
+    const { timeline } = this;
+    timeline.reset();
+    this.rulerCanvas = timeline.addLayer(h('canvas.layer'));
     this.rulerHead = h('div.head');
-    const wave = h('div.wave', this.rulerCanvas, this.rulerHead);
-    let from = null, box;
-    const time = e => Math.max(0, Math.min(1, (e.clientX - box.left) / box.width)) * this.span;
-    wave.addEventListener('pointerdown', e => { box = wave.getBoundingClientRect(); from = { x: e.clientX, t: time(e) }; wave.setPointerCapture(e.pointerId); });
-    wave.addEventListener('pointermove', e => {
-      if (!from || Math.abs(e.clientX - from.x) <= 8) return;
-      const t = time(e), a = Math.floor(Math.min(from.t, t) / this.bar + 0.2) * this.bar, b = Math.ceil(Math.max(from.t, t) / this.bar - 0.2) * this.bar; // whole bars
-      this.draft = b > a ? { a, b } : null;
-      this.paintRuler();
-    });
-    wave.addEventListener('pointerup', e => {
-      if (!from) return;
-      const click = Math.abs(e.clientX - from.x) <= 8, { t } = from, draft = this.draft;
-      from = this.draft = null;
-      if (click) this.seek(t); else if (draft) this.setLoop(draft);
-      this.paintRuler();
-    });
-    wave.addEventListener('pointercancel', () => { from = this.draft = null; this.paintRuler(); });
-    return h('div.ch.ruler', h('span.dim.small', 'Drag to loop a section'), wave, h('span', ''));
+    const wave = timeline.attach(h('div.wave', this.rulerCanvas, this.rulerHead), { main: true });
+    return h('div.ch.ruler', h('span.dim.small', 'Drag to move'), h('div', wave, this.miniSlot = h('div')), h('span', ''));
   }
   clickRow() {
     const bpm = h('input.bpm', { type: 'number', min: 30, max: 300, step: 'any', value: this.song.bpm, inputMode: 'decimal', 'aria-label': 'Click tempo, BPM', onchange: () => this.setBpm(bpm) });
@@ -203,10 +195,10 @@ class Page {
       this.remember();
       this.build();
     } }, g.versions.map(x => h('option', { value: x.id }, [`v${x.version}`, shortDate(x.createdAt), x.shift && !x.fixed && `in ${keyAt(this.song.key, x.shift)}`].filter(Boolean).join(', '))), h('option', { value: '' }, 'Off'));
-    v.canvas = h('canvas');
+    v.canvas = this.timeline.addLayer(h('canvas.layer'));
     v.msg = h('div.msg', m.on ? 'Loading…' : 'Off');
     v.head = h('div.head');
-    v.wave = h('div.wave', { onclick: e => { const r = v.wave.getBoundingClientRect(); this.seek((e.clientX - r.left) / r.width * this.span); } }, v.canvas, v.msg, v.head);
+    v.wave = this.timeline.attach(h('div.wave', v.canvas, v.msg, v.head));
     this.views.set(g.key, v);
     return h('div.ch' + (m.on ? '' : '.off'),
       h('div.strip', { color: g.member.color, title: t.notes || '' }, h('span.part', g.name), h('button', { 'aria-label': `${g.name}: track options`, onclick: () => this.trackDialog(g, t) }, '⋯'), version), v.wave,
@@ -343,8 +335,16 @@ class Page {
     this.paintTransport();
   }
   tempoHint() { if (engine.playing) toast('Press Stop to change the tempo.'); }
-  seek(t) { engine.seek(t); this.paintHead(); }
-  setLoop(l) { this.pending = null; engine.setLoop(l); this.paintTransport(); this.paintRuler(); }
+  seek(t) { engine.seek(t); this.timeline.reveal(t); this.paintHead(); }
+  setLoop(l) { this.pending = null; engine.setLoop(l); this.paintTransport(); this.timeline.repaint(); }
+  pickLoop() {
+    this.timeline.selecting = !this.timeline.selecting;
+    this.root.classList.toggle('picking', this.timeline.selecting);
+    if (this.timeline.selecting) toast('Drag across the bars you want to repeat.');
+    this.paintTransport();
+  }
+  select(range) { this.root.classList.remove('picking'); if (range) this.setLoop(range); else this.paintTransport(); }
+  drafted(range) { if (range?.a === this.draft?.a && range?.b === this.draft?.b) return; this.draft = range; this.timeline.repaint(); }
   mark(side) {
     const n = { ...(engine.loop || this.pending), [side]: engine.now() };
     if (n.b - n.a > 0.25) return this.setLoop({ a: n.a, b: n.b });
@@ -356,26 +356,25 @@ class Page {
 
   // ---- drawing ----
   paintTransport() {
-    const on = this.shown = engine.playing, [a, b, clear] = this.loopBtns.children, l = engine.loop || this.pending || {};
+    const on = this.shown = engine.playing, [pick, a, b, clear] = this.loopBtns.children, l = engine.loop || this.pending || {};
     this.playBtn.classList.toggle('on', on);
     this.rateInput.disabled = this.bpmInput.disabled = on; // a new tempo would restart the sound in the middle of a phrase
     this.playBtn.textContent = on ? '■' : '▶︎';
     this.playBtn.setAttribute('aria-label', on ? 'Stop' : 'Play');
+    pick.setAttribute('aria-pressed', !!this.timeline.selecting);
     a.setAttribute('aria-pressed', l.a !== undefined);
     b.setAttribute('aria-pressed', l.b !== undefined);
     clear.disabled = l.a === undefined && l.b === undefined;
   }
   paintHead() {
     if (this.shown !== engine.playing) this.paintTransport();
+    this.placeHeads();
     this.paintCue();
     this.chords.update(engine.now(), engine.playing);
     const t = engine.now(), beatNo = Math.floor(t / this.beat + 1e-3), bar = Math.floor(beatNo / this.song.beats) - this.song.countBars + 1;
     const a = clock(t), b = bar < 1 ? 'Count-in' : `Bar ${bar}, beat ${beatNo % this.song.beats + 1}`;
     if (this.clockText.textContent !== a) this.clockText.textContent = a;
     if (this.barText.textContent !== b) this.barText.textContent = b;
-    const width = this.rulerHead.parentElement.clientWidth - 2, x = `translateX(${Math.min(1, t / this.span) * width}px)`;
-    this.rulerHead.style.transform = x;
-    for (const v of this.views.values()) v.head.style.transform = x;
   }
   /** Big instructions that can be read from where the player stands. */
   cueScreen() {
@@ -403,21 +402,40 @@ class Page {
   }
   paintWaves() {
     if (page !== this) return;
-    this.paintRuler();
-    this.chords.placeStrip(this.span);
+    const { bar, musicStart } = this;
+    this.miniSlot.replaceChildren(this.timeline.overview((this.chords.harmony?.blocks || []).map(b => ({ at: musicStart + b.at * bar, length: b.length * bar, color: this.chords.colorOf(b) }))));
+    this.miniSlot.hidden = this.timeline.last === 0;
+    this.chords.placeStrip(this.timeline.seconds);
+    this.timeline.repaint();
+  }
+  /** The timeline moved: place everything that is not painted on its canvases. */
+  moved(view, seconds, width) {
+    this.windowMoved = { view, seconds, width };
+    this.chords.moveStrip(view, seconds, width);
+    this.placeHeads();
+  }
+  placeHeads() {
+    if (!this.windowMoved) return;
+    const { view, seconds, width } = this.windowMoved, at = (engine.now() - view) / seconds, seen = at >= -0.001 && at <= 1, x = `translateX(${at * width}px)`;
+    for (const head of [this.rulerHead, ...[...this.views.values()].map(v => v.head)]) { head.style.transform = x; head.style.opacity = seen ? 1 : 0; }
+  }
+  /** Paints the ruler and the waveforms from song time `from` on, across the whole width of their canvases. */
+  draw(from, seconds) {
+    if (page !== this) return;
+    this.paintRuler(from, seconds);
     for (const [key, v] of this.views) {
       const c = engine.channels.get(key), box = sizeCanvas(v.canvas);
       if (!c || !this.ch(key).on) continue;
       const shift = c.delay - c.offset;
-      drawWave(box, c.buffer, shift, this.span + shift, cssColor(v.color), c.cut + shift);
+      drawWave(box, c.buffer, from + shift, from + seconds + shift, cssColor(v.color), c.cut + shift);
     }
   }
-  paintRuler() {
-    const { c, w, h: height, dpr } = sizeCanvas(this.rulerCanvas), x = t => t / this.span * w, l = this.draft || engine.loop;
+  paintRuler(from, seconds) {
+    const { c, w, h: height, dpr } = sizeCanvas(this.rulerCanvas), x = t => (t - from) / seconds * w, size = t => t / seconds * w, l = this.draft || engine.loop;
     c.fillStyle = '#2c3135';
-    c.fillRect(0, 0, x(this.musicStart), height);
+    c.fillRect(x(0), 0, size(this.musicStart), height);
     if (this.song.countBars) {
-      const { clapStart, bar } = countIn(this.song), width = x(bar);
+      const { clapStart, bar } = countIn(this.song), width = size(bar);
       c.fillStyle = '#4a5259';
       c.fillRect(x(clapStart), 0, width, height);
       c.font = `600 ${13 * dpr}px "Sofia Sans Condensed", sans-serif`;
@@ -433,13 +451,13 @@ class Page {
       c.fillRect(x(l.b) - 2 * dpr, 0, 2 * dpr, height);
     }
     let every = 1;
-    while (x(this.bar * every) < 34 * dpr) every *= 2;
+    while (size(this.bar * every) < 34 * dpr) every *= 2;
     c.font = `600 ${14 * dpr}px "Sofia Sans Condensed", sans-serif`;
     c.textBaseline = 'middle';
-    for (let k = 0; k * this.bar < this.span; k++) {
+    for (let k = Math.max(0, Math.floor(from / this.bar)); k * this.bar < Math.min(this.span, from + seconds); k++) {
       const no = k - this.song.countBars, main = no >= 0 && no % every === 0, at = Math.round(x(k * this.bar));
       c.fillStyle = main ? '#a3adb4' : '#59626a';
-      if (main || x(this.bar) > 5 * dpr) c.fillRect(at, main ? 0 : height * 0.65, dpr, height);
+      if (main || size(this.bar) > 5 * dpr) c.fillRect(at, main ? 0 : height * 0.65, dpr, height);
       if (main) c.fillText(no + 1, at + 5 * dpr, height / 2);
     }
   }
