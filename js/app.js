@@ -1,9 +1,9 @@
 import { h, $, toast, busy, dialog, ask, field, copy, shortDate, COLORS } from './ui.js';
 import * as api from './api.js';
 import { S, APP, bandName, member, save } from './store.js';
-import { ALL_KEYS, keyDistance, tidyKey } from './keys.js';
+import { MAJOR_KEYS, MINOR_KEYS, keyDistance, parseKey, tidyKey } from './keys.js';
 import { watchForUpdates } from './update.js';
-import { openSong, closeSong, songUpdated, onSongEvents } from './song.js';
+import { openSong, closeSong, songUpdated, onSongEvents, tempoClick } from './song.js';
 
 const app = $('#app');
 onSongEvents({ go, editSong: songDialog });
@@ -84,10 +84,11 @@ function songDialog(song) {
   const s = song || { title: '', key: '', notes: '', bpm: 100, beats: 4, countBars: 2, click: 'all' };
   const num = (value, min, max, step = 1) => h('input', { type: 'number', value, min, max, step, required: true, inputMode: 'decimal' });
   const f = {
-    title: h('input', { value: s.title, required: true, maxLength: 100 }), key: h('select', { value: tidyKey(s.key) }, [...new Set(['', ...ALL_KEYS, tidyKey(s.key)])].map(k => h('option', { value: k }, k || 'Not set'))),
+    title: h('input', { value: s.title, required: true, maxLength: 100 }), key: keyOfSong(tidyKey(s.key)),
     bpm: num(s.bpm, 30, 300, 'any'), beats: num(s.beats, 1, 12), countBars: num(s.countBars, 0, 8), notes: h('textarea', { value: s.notes, placeholder: 'Form, chords, links…' })
   };
   const btn = h('button.primary', song ? 'Save' : 'Add song');
+  const tempo = tempoField(f.bpm, f.beats, s);
   const d = dialog(h('form', { onsubmit: async e => {
     e.preventDefault();
     const tempo = +f.bpm.value !== s.bpm || +f.beats.value !== s.beats || +f.countBars.value !== s.countBars;
@@ -105,11 +106,45 @@ function songDialog(song) {
     d.close();
     if (song) songUpdated(); else go({ song: r.songs.at(-1).id });
   } }, h('h2', song ? 'Song details' : 'New song'), field('Title', f.title),
-  h('div.two', field('Key', f.key), field('Tempo, BPM', f.bpm), field('Beats in a bar', f.beats), field('Count-in, bars', f.countBars)), field('Notes', f.notes),
+  h('div.two', field('Key', f.key), tempo.el, field('Beats in a bar', f.beats), field('Count-in, bars', f.countBars)), field('Notes', f.notes),
   h('div.end', song && h('button.quiet.danger.left', { type: 'button', onclick: async () => {
     if (!await ask(`Delete “${song.title}”?`, 'The song and all its tracks will disappear for everybody. The files go to the trash on Google Drive, where they stay for 30 days.', 'Delete song')) return;
     if (await busy(btn, 'Deleting…', () => save('deleteSong', { id: song.id }))) { d.close(); go({}); }
-  } }, 'Delete song'), h('button', { type: 'button', onclick: () => d.close() }, 'Cancel'), btn)));
+  } }, 'Delete song'), h('button', { type: 'button', onclick: () => d.close() }, 'Cancel'), btn)), { onclose: tempo.close });
+}
+
+function keyOfSong(value) {
+  const group = (label, keys) => h('optgroup', { label }, keys.map(k => h('option', { value: k }, k)));
+  return h('select', { value }, h('option', { value: '' }, 'Not set'), value && !parseKey(value) && h('option', { value }, value), group('Major', MAJOR_KEYS), group('Minor', MINOR_KEYS));
+}
+
+/** Tempo input that clicks at the typed tempo while the cursor is in it. */
+function tempoField(bpm, beats, start) {
+  const now = { bpm: start.bpm, beats: start.beats };
+  const read = () => {
+    if (+bpm.value >= 30 && +bpm.value <= 300) now.bpm = +bpm.value; // "1" and "12" on the way to "120" are not tempos yet
+    if (+beats.value >= 1 && +beats.value <= 12) now.beats = Math.round(+beats.value);
+  };
+  let click = null;
+  const button = h('button.listen', { type: 'button' }), el = h('div.tempo', bpm, button);
+  const show = () => {
+    const on = !!click?.running;
+    button.textContent = on ? '■' : '▶\uFE0E';
+    button.setAttribute('aria-label', on ? 'Stop the click' : 'Hear the click');
+    button.classList.toggle('on', on);
+  };
+  const play = () => { read(); click ??= tempoClick(() => now); click.start(); show(); };
+  const stop = () => { click?.stop(); show(); };
+  bpm.addEventListener('focus', play);
+  for (const i of [bpm, beats]) {
+    i.addEventListener('input', read);
+    i.addEventListener('blur', e => { if (![bpm, beats, button].includes(e.relatedTarget)) stop(); });
+  }
+  button.addEventListener('mousedown', e => e.preventDefault()); // keep the cursor where it is, or leaving the field would stop the click first
+  button.addEventListener('click', () => click?.running ? stop() : play());
+  document.addEventListener('visibilitychange', stop);
+  show();
+  return { el: h('label.field', 'Tempo, BPM', el), close: () => { document.removeEventListener('visibilitychange', stop); click?.close(); } };
 }
 
 function askKeyChange(from, to) {

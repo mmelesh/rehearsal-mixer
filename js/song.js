@@ -4,7 +4,8 @@ import { S, save, member, bandName } from './store.js';
 import { Engine } from './engine.js';
 import { importRecording, normalize, encodeMp3, mp3Delay, findClaps } from './audiofile.js';
 import { openAlign } from './align.js';
-import { MAX_SHIFT, keyAt, parseKey, signed, tidyKey } from './keys.js';
+import { Metronome } from './metronome.js';
+import { MAX_SHIFT, keyAt, keyChoices, tidyKey } from './keys.js';
 
 let ctx, engine, page = null, go, editSong;
 const decoded = new Map(); // fileId -> Promise<AudioBuffer>, only for the open song
@@ -18,6 +19,14 @@ function audio() {
   try { navigator.audioSession.type = 'playback'; } catch { /* iPhone only: play even when the ring switch is off */ }
   ctx = new AudioContext({ latencyHint: 'playback' });
   engine = new Engine(ctx);
+}
+
+/** A click for trying out a tempo. It uses the same sound as the click of the song and stops the song itself. */
+export function tempoClick(tempo) {
+  audio();
+  const m = new Metronome(ctx, accent => engine.clickSound(accent), tempo), start = m.start.bind(m);
+  m.start = () => { if (engine.playing) engine.stop(); start(); };
+  return m;
 }
 
 /** Tracks grouped into mixer channels: one per person and part, newest version first. */
@@ -105,7 +114,7 @@ class Page {
     this.barText = h('small', ' ');
     this.rateText = h('b', '');
     this.rateInput = h('input', { type: 'range', min: 50, max: 150, step: 1, 'aria-label': 'Speed', title: 'Double-click for 100%', oninput: () => this.setRate(this.rateInput.value / 100), ondblclick: () => this.setRate(1) });
-    this.keyText = h('button.keyname', { title: 'Back to the key of the song', onclick: () => this.setTranspose(0) });
+    this.keyList = h('select.keyname', { 'aria-label': 'Key you hear', onchange: () => this.setTranspose(+this.keyList.value) });
     this.keyDown = h('button', { 'aria-label': 'Half a tone lower', onclick: () => this.setTranspose(this.transpose - 1) }, '−');
     this.keyUp = h('button', { 'aria-label': 'Half a tone higher', onclick: () => this.setTranspose(this.transpose + 1) }, '+');
     this.loopBtns = h('div.seg', h('button', { onclick: () => this.mark('a'), title: 'Loop starts here' }, 'A'), h('button', { onclick: () => this.mark('b'), title: 'Loop ends here' }, 'B'), h('button', { onclick: () => this.setLoop(null), title: 'Play the whole song again' }, 'Clear'));
@@ -114,7 +123,7 @@ class Page {
       h('header.top', h('button.quiet', { onclick: () => go(set ? { set: set.id } : {}) }, set ? `← ${set.name}` : '← Songs'), h('span.grow', ''), near(-1) || '', near(1) || ''),
       h('div.songhead', h('h1', song.title), h('span.dim.grow.num', [tidyKey(song.key), `${song.bpm} BPM`].filter(Boolean).join(' · ')), h('button', { onclick: () => editSong(song) }, 'Details'), h('button.primary', { onclick: () => this.upload() }, 'Add track')),
       h('div.transport', this.playBtn, h('button', { onclick: () => this.seek(0), title: 'Back to the beginning' }, 'Start'), h('div.clock', this.clockText, this.barText),
-        h('div.speed', h('span.dim', 'Speed'), this.rateInput, this.rateText), h('div.key', h('span.dim', 'Key'), h('div.seg', this.keyDown, this.keyText, this.keyUp)), this.loopBtns),
+        h('div.speed', h('span.dim', 'Speed'), this.rateInput, this.rateText), h('div.key', h('span.dim', 'Key'), h('div.seg', this.keyDown, this.keyList, this.keyUp)), this.loopBtns),
       h('div.desk', ruler, this.clickRow(), this.groups.map(g => this.channelRow(g)), !this.groups.length && h('div.empty', h('p', 'No tracks yet. Record your part to the click, then press Add track.')), this.masterRow()),
       h('div.cols', this.howTo(), h('section', h('h2', 'Saved mixes'), this.mixList()), song.notes && h('section', h('h2', 'Notes'), h('p.notes', song.notes))));
     this.resize.observe(ruler);
@@ -248,8 +257,9 @@ class Page {
   /** The key this person hears. It is kept in the band's database, so a phone knows what was chosen on the computer. */
   setTranspose(n, store = true) {
     n = this.transpose = Math.max(-MAX_SHIFT, Math.min(MAX_SHIFT, n));
-    this.keyText.replaceChildren(h('b', keyAt(this.song.key, n)), n && parseKey(this.song.key) ? h('small', signed(n)) : '');
-    this.keyText.disabled = !n;
+    this.keyList.replaceChildren(...keyChoices(this.song.key, n).map(([value, label]) => h('option', { value: String(value) }, label)));
+    this.keyList.value = String(n);
+    this.keyList.classList.toggle('moved', n !== 0);
     this.keyDown.disabled = n <= -MAX_SHIFT;
     this.keyUp.disabled = n >= MAX_SHIFT;
     clearTimeout(this.pitchTimer);
@@ -265,7 +275,7 @@ class Page {
     try { await save('saveKey', { songId: this.song.id, memberId: S.me, shift }); if (this.transpose === shift) this.keyUnsaved = false; } catch (e) { toast(`Your key was not saved. ${e.message}`, true); }
   }
   keySelect(value) {
-    return h('select', { value: String(value) }, Array.from({ length: 2 * MAX_SHIFT + 1 }, (_, i) => MAX_SHIFT - i).map(n => h('option', { value: String(n) }, n && parseKey(this.song.key) ? `${keyAt(this.song.key, n)} (${signed(n)})` : keyAt(this.song.key, n))));
+    return h('select', { value: String(value) }, keyChoices(this.song.key, value).map(([n, label]) => h('option', { value: String(n) }, label)));
   }
   async setBpm(input) {
     const bpm = +input.value, back = () => { input.value = this.song.bpm; };

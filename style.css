@@ -35,6 +35,7 @@ input:not([type=range], [type=checkbox], [type=file]), select, textarea { width:
 textarea { min-height: 84px; resize: vertical; }
 input[type=file] { width: 100%; } input[type=file]::file-selector-button { font: 600 18px var(--cond); min-height: 42px; padding: 0 15px; margin-right: 12px; border: 1px solid var(--line); border-radius: 7px; background: var(--raised); color: var(--ink); }
 label.field { display: grid; gap: 5px; font-size: 14px; color: var(--dim); } label.field > * { color: var(--ink); font-size: 16px; }
+.tempo { display: flex; gap: 6px; } .tempo .listen { flex: none; width: 46px; padding: 0; } .tempo .listen.on { background: var(--play); border-color: var(--play); color: #07150e; }
 label.check { display: flex; gap: 10px; align-items: flex-start; } label.check input { width: 20px; height: 20px; margin: 2px 0 0; accent-color: var(--play); flex: none; }
 
 /* sliders */
@@ -67,7 +68,7 @@ input[type=range]::-moz-range-thumb { width: 16px; height: 28px; border-radius: 
 .playbtn { width: 64px; min-height: 52px; background: var(--raised); font-size: 22px; padding: 0; } .playbtn.on { background: var(--play); border-color: var(--play); color: #07150e; }
 .clock { font: 650 30px/1 var(--cond); font-variant-numeric: tabular-nums; min-width: 92px; } .clock small { display: block; font-size: 15px; font-weight: 500; color: var(--dim); margin-top: 3px; }
 .speed { display: grid; grid-template-columns: auto minmax(110px, 190px) 54px; align-items: center; gap: 10px; } .speed b { font: 650 20px var(--cond); font-variant-numeric: tabular-nums; }
-.key { display: flex; align-items: center; gap: 10px; } .key .keyname { min-width: 104px; color: var(--ink); opacity: 1; } .key small { color: var(--yellow); font-size: 15px; }
+.key { display: flex; align-items: center; gap: 10px; } .key .keyname { width: 142px; min-height: 36px; padding: 0 8px; border-radius: 0; border-width: 0 1px; font: 600 17px var(--cond); } .key .keyname.moved { color: var(--yellow); } .key .keyname option { color: var(--ink); background: var(--panel); }
 .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; } .seg button { border: 0; border-radius: 0; min-height: 36px; padding: 0 11px; font-size: 16px; background: none; color: var(--dim); } .seg button[aria-pressed=true] { background: var(--ink); color: #0d0f10; } .seg button:focus-visible { outline-offset: -3px; }
 .desk { position: relative; margin: 0 0 20px; }
 .ch { --c: var(--white); display: grid; grid-template-columns: 176px minmax(0, 1fr) 330px; gap: 0 14px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line); }
