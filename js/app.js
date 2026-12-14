@@ -2,6 +2,7 @@ import { h, $, toast, busy, dialog, ask, field, copy, shortDate, COLORS } from '
 import * as api from './api.js';
 import { S, APP, bandName, member, save } from './store.js';
 import { ALL_KEYS, keyDistance, tidyKey } from './keys.js';
+import { watchForUpdates } from './update.js';
 import { openSong, closeSong, songUpdated, onSongEvents } from './song.js';
 
 const app = $('#app');
@@ -215,3 +216,4 @@ document.addEventListener('visibilitychange', async () => {
   } catch { /* offline: keep working with what is loaded */ }
 });
 start();
+watchForUpdates();
