@@ -1,0 +1,311 @@
+/**
+ * Rehearsal Mixer: storage backend for one band.
+ *
+ * Runs as the owner of the Google Drive and keeps everything in one folder.
+ * With the drive.file scope it can only see files that it created itself.
+ *
+ * First run: choose "setup" in the toolbar and press Run. The log prints the band key.
+ * The band name and the people are set in the app itself, on the Band page.
+ */
+
+var NEW_BAND_NAME = 'My Band';
+var DB_NAME = 'band-data.json';
+var MAX_FILE_BYTES = 34 * 1024 * 1024;
+
+/* ---------- Run these by hand from the editor ---------- */
+
+/** Creates the Drive folder and the database. Safe to run again: it keeps what exists. */
+function setup() {
+  var props = PropertiesService.getScriptProperties();
+  if (!props.getProperty('FOLDER_ID')) {
+    var folder = createMeta_({ name: folderName_(NEW_BAND_NAME), mimeType: 'application/vnd.google-apps.folder' });
+    props.setProperty('FOLDER_ID', folder.id);
+  }
+  if (!props.getProperty('DB_ID')) {
+    var db = { rev: 1, band: NEW_BAND_NAME, members: [], songs: [], setlists: [] };
+    var file = createMeta_({ name: DB_NAME, mimeType: 'application/json', parents: [props.getProperty('FOLDER_ID')] });
+    putContent_(file.id, JSON.stringify(db), 'application/json');
+    props.setProperty('DB_ID', file.id);
+  }
+  if (!props.getProperty('BAND_KEY')) props.setProperty('BAND_KEY', newKey_());
+  showKey();
+}
+
+function showKey() {
+  Logger.log('Band key: ' + PropertiesService.getScriptProperties().getProperty('BAND_KEY'));
+}
+
+/** Use if the link leaked: old links stop working, everybody needs the new one. */
+function replaceKey() {
+  PropertiesService.getScriptProperties().setProperty('BAND_KEY', newKey_());
+  showKey();
+}
+
+/* ---------- Web app ---------- */
+
+function doGet() {
+  return json_({ ok: true, app: 'rehearsal-mixer' });
+}
+
+function doPost(e) {
+  try {
+    var req = JSON.parse(e.postData.contents);
+    var key = PropertiesService.getScriptProperties().getProperty('BAND_KEY');
+    if (!key) throw fail_('not_set_up', 'The script is not set up yet. Run "setup" in the Apps Script editor.');
+    if (typeof req.key !== 'string' || req.key !== key) throw fail_('bad_key', 'This link is not valid any more. Ask for a new one.');
+    var action = ACTIONS[req.action];
+    if (!action) throw fail_('bad_request', 'Unknown action');
+    return json_({ ok: true, result: action(req.args || {}) });
+  } catch (err) {
+    return json_({ ok: false, code: err.code || 'error', error: String(err.message || err) });
+  }
+}
+
+var ACTIONS = {
+  state: function () { return loadDb_(); },
+
+  file: function (a) {
+    var found = findTrackByFile_(loadDb_(), a.fileId); // only files listed in the database can be read
+    return { data: Utilities.base64Encode(getContent_(found.track.fileId).getContent()) };
+  },
+
+  saveBand: function (a) {
+    return change_(function (db) {
+      db.band = text_(a.name, 60, 'Band name');
+      patchMeta_(PropertiesService.getScriptProperties().getProperty('FOLDER_ID'), { name: folderName_(db.band) });
+    });
+  },
+
+  saveMember: function (a) {
+    return change_(function (db) {
+      var m = upsert_(db.members, a.id);
+      m.name = text_(a.name, 40, 'Name');
+      m.instrument = text_(a.instrument, 40);
+      m.color = text_(a.color, 12);
+    });
+  },
+
+  saveSong: function (a) {
+    return change_(function (db) {
+      var isNew = !a.id;
+      var s = upsert_(db.songs, a.id);
+      var oldTitle = s.title;
+      s.title = text_(a.title, 100, 'Title');
+      s.key = text_(a.key, 20);
+      s.notes = text_(a.notes, 4000);
+      s.bpm = num_(a.bpm, 30, 300, 100);
+      s.beats = Math.round(num_(a.beats, 1, 12, 4));
+      s.countBars = Math.round(num_(a.countBars, 0, 8, 2));
+      s.click = ['all', 'count', 'off'].indexOf(a.click) >= 0 ? a.click : 'all';
+      if (isNew) { s.tracks = []; s.mixes = []; s.createdAt = now_(); }
+      if (s.folderId && oldTitle !== s.title) patchMeta_(s.folderId, { name: fileName_(s.title) });
+    });
+  },
+
+  deleteSong: function (a) {
+    return change_(function (db) {
+      var s = find_(db.songs, a.id, 'Song');
+      if (s.folderId) trash_(s.folderId);
+      db.songs.splice(db.songs.indexOf(s), 1);
+      db.setlists.forEach(function (l) {
+        l.songIds = l.songIds.filter(function (id) { return id !== s.id; });
+      });
+    });
+  },
+
+  addTrack: function (a) {
+    var bytes = Utilities.base64Decode(String(a.data || ''));
+    if (!bytes.length) throw fail_('bad_request', 'The file is empty');
+    if (bytes.length > MAX_FILE_BYTES) throw fail_('too_big', 'The recording is too long');
+    var part = text_(a.part, 40, 'Part');
+
+    var folderId = ensureSongFolder_(a.songId);
+    var file = createMeta_({ name: 'uploading.mp3', mimeType: 'audio/mpeg', parents: [folderId] });
+    var fileId = file.id;
+    var trackId = newId_();
+    try {
+      putContent_(fileId, Utilities.newBlob(bytes, 'audio/mpeg'), 'audio/mpeg');
+      var db = change_(function (db) {
+        var s = find_(db.songs, a.songId, 'Song');
+        var m = find_(db.members, a.memberId, 'Band member');
+        var version = 1;
+        s.tracks.forEach(function (t) {
+          if (t.memberId === m.id && t.part === part) version = Math.max(version, t.version + 1);
+        });
+        s.tracks.push({
+          id: trackId, fileId: fileId, memberId: m.id, part: part, version: version,
+          notes: text_(a.notes, 500), duration: num_(a.duration, 0, 36000, 0),
+          offset: num_(a.offset, -3600, 3600, 0), cut: num_(a.cut, 0, 3600, 0),
+          stereo: !!a.stereo, createdAt: now_()
+        });
+        patchMeta_(fileId, {
+          name: fileName_(part + ' - ' + m.name + ' - v' + version + ' - ' + now_().slice(0, 10)) + '.mp3'
+        });
+      });
+      return { db: db, trackId: trackId, fileId: fileId };
+    } catch (err) {
+      try { trash_(fileId); } catch (ignored) {}
+      throw err;
+    }
+  },
+
+  saveTrack: function (a) {
+    return change_(function (db) {
+      var t = find_(find_(db.songs, a.songId, 'Song').tracks, a.id, 'Track');
+      if ('offset' in a) t.offset = num_(a.offset, -3600, 3600, 0);
+      if ('cut' in a) t.cut = num_(a.cut, 0, 3600, 0);
+      if ('notes' in a) t.notes = text_(a.notes, 500);
+    });
+  },
+
+  deleteTrack: function (a) {
+    return change_(function (db) {
+      var s = find_(db.songs, a.songId, 'Song');
+      var t = find_(s.tracks, a.id, 'Track');
+      trash_(t.fileId);
+      s.tracks.splice(s.tracks.indexOf(t), 1);
+    });
+  },
+
+  saveMix: function (a) {
+    return change_(function (db) {
+      var s = find_(db.songs, a.songId, 'Song');
+      var settings = JSON.stringify(a.settings || {});
+      if (settings.length > 20000) throw fail_('bad_request', 'The mix is too big');
+      var name = text_(a.name, 60, 'Mix name');
+      var mix = s.mixes.filter(function (m) { return m.name === name && m.memberId === a.memberId; })[0];
+      if (!mix) { mix = { id: newId_(), name: name, memberId: text_(a.memberId, 40) }; s.mixes.push(mix); }
+      mix.settings = JSON.parse(settings);
+    });
+  },
+
+  deleteMix: function (a) {
+    return change_(function (db) {
+      var s = find_(db.songs, a.songId, 'Song');
+      s.mixes.splice(s.mixes.indexOf(find_(s.mixes, a.id, 'Mix')), 1);
+    });
+  },
+
+  saveSetlist: function (a) {
+    return change_(function (db) {
+      var l = upsert_(db.setlists, a.id);
+      l.name = text_(a.name, 100, 'Name');
+      l.date = text_(a.date, 10);
+      var known = {};
+      db.songs.forEach(function (s) { known[s.id] = true; });
+      l.songIds = (a.songIds || []).filter(function (id) { return known[id]; }).slice(0, 200);
+    });
+  },
+
+  deleteSetlist: function (a) {
+    return change_(function (db) {
+      db.setlists.splice(db.setlists.indexOf(find_(db.setlists, a.id, 'Set list')), 1);
+    });
+  }
+};
+
+/* ---------- Database ---------- */
+
+function loadDb_() {
+  return JSON.parse(getContent_(PropertiesService.getScriptProperties().getProperty('DB_ID')).getContentText('UTF-8'));
+}
+
+/** Read, change and write under a lock, so two people saving at once do not erase each other's work. */
+function change_(fn) {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) throw fail_('busy', 'Somebody else is saving right now. Try again.');
+  try {
+    var db = loadDb_();
+    fn(db);
+    db.rev = (db.rev || 0) + 1;
+    putContent_(PropertiesService.getScriptProperties().getProperty('DB_ID'), JSON.stringify(db), 'application/json');
+    return db;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function ensureSongFolder_(songId) {
+  var song = find_(loadDb_().songs, songId, 'Song');
+  if (song.folderId) return song.folderId;
+  var id;
+  change_(function (db) {
+    var s = find_(db.songs, songId, 'Song');
+    if (!s.folderId) {
+      s.folderId = createMeta_({
+        name: fileName_(s.title), mimeType: 'application/vnd.google-apps.folder',
+        parents: [PropertiesService.getScriptProperties().getProperty('FOLDER_ID')]
+      }).id;
+    }
+    id = s.folderId;
+  });
+  return id;
+}
+
+function find_(list, id, what) {
+  for (var i = 0; i < list.length; i++) if (list[i].id === id) return list[i];
+  throw fail_('not_found', what + ' not found. Somebody may have deleted it.');
+}
+
+function findTrackByFile_(db, fileId) {
+  for (var i = 0; i < db.songs.length; i++) {
+    for (var j = 0; j < db.songs[i].tracks.length; j++) {
+      if (db.songs[i].tracks[j].fileId === fileId) return { song: db.songs[i], track: db.songs[i].tracks[j] };
+    }
+  }
+  throw fail_('not_found', 'Track not found. Somebody may have deleted it.');
+}
+
+function upsert_(list, id) {
+  if (id) return find_(list, id, 'Item');
+  var item = { id: newId_() };
+  list.push(item);
+  return item;
+}
+
+/* ---------- Google Drive ---------- */
+
+function drive_(method, path, payload, contentType) {
+  var options = {
+    method: method,
+    headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() },
+    muteHttpExceptions: true
+  };
+  if (payload !== undefined) { options.payload = payload; options.contentType = contentType || 'application/json'; }
+  var res = UrlFetchApp.fetch('https://www.googleapis.com/' + path, options);
+  if (res.getResponseCode() >= 300) {
+    throw fail_('drive', 'Google Drive error ' + res.getResponseCode() + ': ' + res.getContentText().slice(0, 300));
+  }
+  return res;
+}
+
+function createMeta_(meta) {
+  return JSON.parse(drive_('post', 'drive/v3/files?fields=id', JSON.stringify(meta)).getContentText());
+}
+function patchMeta_(id, meta) { drive_('patch', 'drive/v3/files/' + encodeURIComponent(id), JSON.stringify(meta)); }
+function trash_(id) { patchMeta_(id, { trashed: true }); }
+function getContent_(id) { return drive_('get', 'drive/v3/files/' + encodeURIComponent(id) + '?alt=media'); }
+function putContent_(id, content, type) {
+  drive_('patch', 'upload/drive/v3/files/' + encodeURIComponent(id) + '?uploadType=media', content, type);
+}
+
+/* ---------- Small helpers ---------- */
+
+function json_(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
+}
+function fail_(code, message) { var e = new Error(message); e.code = code; return e; }
+function newId_() { return Utilities.getUuid().replace(/-/g, '').slice(0, 12); }
+function newKey_() { return (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, '').slice(0, 40); }
+function now_() { return new Date().toISOString(); }
+function fileName_(s) { return String(s).replace(/[\\\/:*?"<>|]/g, ' ').replace(/\s+/g, ' ').trim() || 'Untitled'; }
+function folderName_(band) { return fileName_(band) + ' Songs'; }
+function text_(v, max, required) {
+  var s = String(v === undefined || v === null ? '' : v).trim().slice(0, max);
+  if (required && !s) throw fail_('bad_request', required + ' is required');
+  return s;
+}
+function num_(v, min, max, fallback) {
+  var n = Number(v);
+  return isFinite(n) && v !== null && v !== '' ? Math.min(max, Math.max(min, n)) : fallback;
+}

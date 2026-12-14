@@ -1,5 +1,5 @@
 // Talks to the Google Apps Script and keeps downloaded recordings in the browser, so each one is fetched only once.
-const URL_KEY = 'bflat.connection';
+const URL_KEY = 'mixer.connection';
 
 /** The invite link ends with #<script id>.<band key>. "local" is the test server. */
 export function parseConnection(text) {
@@ -36,7 +36,7 @@ export async function call(action, args = {}) {
 let dbPromise;
 function db() {
   dbPromise ??= new Promise((resolve, reject) => {
-    const r = indexedDB.open('bflat', 1);
+    const r = indexedDB.open('rehearsal-mixer', 1);
     r.onupgradeneeded = () => r.result.createObjectStore('audio');
     r.onsuccess = () => resolve(r.result);
     r.onerror = () => reject(r.error);

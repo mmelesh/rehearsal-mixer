@@ -1,6 +1,6 @@
 import { h, toast, busy, dialog, ask, field, clock, shortDate, decibels, sizeCanvas, drawWave, cssColor } from './ui.js';
 import * as api from './api.js';
-import { S, save, member } from './store.js';
+import { S, save, member, bandName } from './store.js';
 import { Engine } from './engine.js';
 import { importRecording, normalize, encodeMp3, mp3Delay, findClaps } from './audiofile.js';
 import { openAlign } from './align.js';
@@ -55,7 +55,7 @@ export function songUpdated() {
 
 class Page {
   constructor(root, song, set) {
-    Object.assign(this, { root, song, set, views: new Map(), mixKey: `bflat.mix.${song.id}` });
+    Object.assign(this, { root, song, set, views: new Map(), mixKey: `mixer.mix.${song.id}` });
     let saved = {};
     try { saved = JSON.parse(localStorage.getItem(this.mixKey)) || {}; } catch { /* broken settings: start fresh */ }
     this.mix = { ...DEFAULT_MIX, click: song.click, channels: {}, ...saved };
@@ -90,7 +90,7 @@ class Page {
   build() {
     const { song, set } = this, ids = set?.songIds || [], at = ids.indexOf(song.id);
     const near = by => ids[at + by] && h('button.quiet', { onclick: () => go({ song: ids[at + by], set: set.id }, true) }, by < 0 ? '← Previous' : 'Next →');
-    document.title = song.title;
+    document.title = `${song.title} – ${bandName()}`;
     this.groups = channelsOf(song);
     this.views.clear();
     this.resize.disconnect();

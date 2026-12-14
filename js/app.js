@@ -1,6 +1,6 @@
 import { h, $, toast, busy, dialog, ask, field, copy, shortDate, COLORS } from './ui.js';
 import * as api from './api.js';
-import { S, member, save } from './store.js';
+import { S, APP, bandName, member, save } from './store.js';
 import { openSong, closeSong, songUpdated, onSongEvents } from './song.js';
 
 const app = $('#app');
@@ -25,7 +25,7 @@ function render() {
   const set = S.db.setlists.find(l => l.id === q.get('set')), song = S.db.songs.find(s => s.id === q.get('song'));
   if (song) return openSong(app, song, set);
   if (set) return setPage(set);
-  document.title = 'B-Flat Trio';
+  document.title = bandName();
   const tab = q.get('tab') || 'songs';
   app.replaceChildren(topBar(tab), tab === 'sets' ? setsTab() : tab === 'band' ? bandTab() : songsTab());
 }
@@ -33,21 +33,22 @@ function render() {
 function topBar(tab) {
   const me = member(S.me);
   const item = (id, label) => h('button.quiet', { 'aria-current': tab === id ? 'page' : null, onclick: () => go({ tab: id === 'songs' ? '' : id }) }, label);
-  return h('header.top', h('span.brand', 'B♭ Trio'), h('nav.tabs', item('songs', 'Songs'), item('sets', 'Set lists'), item('band', 'Band')),
+  return h('header.top', h('span.brand', bandName()), h('nav.tabs', item('songs', 'Songs'), item('sets', 'Set lists'), item('band', 'Band')),
     h('button.me', { color: me.color, title: 'Switch person', onclick: () => { S.me = null; render(); } }, me.name));
 }
 
 // ---- start pages ----
 function connectPage() {
+  document.title = APP;
   const input = h('input', { placeholder: 'https://…#…', autocomplete: 'off' });
-  app.replaceChildren(h('div.narrow.stack', h('h1', 'B-Flat Trio'), h('p', 'Open the link you got from the band, or paste it here.'),
+  app.replaceChildren(h('div.narrow.stack', h('h1', APP), h('p', 'Open the link you got from the band, or paste it here.'),
     h('form.stack', { onsubmit: e => {
       e.preventDefault();
       const c = api.parseConnection(input.value);
       if (!c) return toast('This does not look like the band link.', true);
       location.hash = `${c.script}.${c.key}`;
     } }, field('Band link', input), h('div', h('button.primary', 'Open'))),
-    h('details', h('summary', 'I am setting the app up'), setupForm())));
+    h('details', h('summary', 'Set the app up for my band'), h('p', { style: 'margin-top:12px' }, 'Every band keeps its songs on its own Google Drive. ', h('a', { href: 'https://github.com/mmelesh/rehearsal-mixer#readme', target: '_blank', rel: 'noopener' }, 'How to set it up')), setupForm())));
 }
 function setupForm() {
   const url = h('input', { placeholder: 'https://script.google.com/macros/s/…/exec', autocomplete: 'off' }), key = h('input', { autocomplete: 'off' });
@@ -59,9 +60,9 @@ function setupForm() {
   } }, field('Web app address from Apps Script', url), field('Band key from the Apps Script log', key), h('div', h('button', 'Connect')));
 }
 function whoPage() {
-  document.title = 'B-Flat Trio';
-  app.replaceChildren(h('div.narrow', h('h1', 'Who are you?'),
-    h('div.pick', S.db.members.map(m => h('button', { color: m.color, onclick: () => { S.me = m.id; localStorage.setItem('bflat.me', m.id); render(); } }, m.name, h('small', m.instrument)))),
+  document.title = bandName();
+  app.replaceChildren(h('div.narrow', h('p.dim', bandName()), h('h1', S.db.members.length ? 'Who are you?' : 'Add the people in your band'),
+    h('div.pick', S.db.members.map(m => h('button', { color: m.color, onclick: () => { S.me = m.id; localStorage.setItem('mixer.me', m.id); render(); } }, m.name, h('small', m.instrument)))),
     h('button.quiet', { onclick: () => memberDialog() }, 'Add a person')));
 }
 
@@ -123,7 +124,7 @@ function setDialog(list) {
   } }, 'Delete set list'), h('button', { type: 'button', onclick: () => d.close() }, 'Cancel'), btn)));
 }
 function setPage(list) {
-  document.title = list.name;
+  document.title = `${list.name} – ${bandName()}`;
   const songs = list.songIds.map(id => S.db.songs.find(s => s.id === id)).filter(Boolean);
   const rest = S.db.songs.filter(s => !list.songIds.includes(s.id)).sort((a, b) => a.title.localeCompare(b.title));
   let saving = false;
@@ -146,10 +147,17 @@ function setPage(list) {
 
 // ---- band ----
 function bandTab() {
-  return h('main', h('div.row', h('h1.grow', 'Band'), h('button', { onclick: () => memberDialog() }, 'Add a person')),
+  return h('main', h('div.row', h('h1.grow', bandName()), h('button', { onclick: renameBand }, 'Rename band'), h('button', { onclick: () => memberDialog() }, 'Add a person')),
     h('div.list', S.db.members.map(m => h('div.item', h('button.open', { onclick: () => memberDialog(m) }, h('span.name', m.name)), h('span.who', h('span', { color: m.color }, m.instrument || m.name))))),
     h('div.empty', h('h2', 'Invite link'), h('p', 'Send this link to the band. Anyone who has it can listen, add and delete tracks, so keep it between yourselves.'),
       h('button', { onclick: () => copy(api.inviteLink(api.getConnection())) }, 'Copy invite link')));
+}
+function renameBand() {
+  const name = h('input', { value: S.db.band || '', required: true, maxLength: 60 }), btn = h('button.primary', 'Save');
+  const d = dialog(h('form', { onsubmit: async e => {
+    e.preventDefault();
+    if (await busy(btn, 'Saving…', () => save('saveBand', { name: name.value }))) { d.close(); render(); }
+  } }, h('h2', 'Rename band'), field('Band name', name), h('p.dim.small', 'The folder on Google Drive gets this name too.'), h('div.end', h('button', { type: 'button', onclick: () => d.close() }, 'Cancel'), btn)));
 }
 function memberDialog(m) {
   const name = h('input', { value: m?.name || '', required: true, maxLength: 40 }), instrument = h('input', { value: m?.instrument || '', maxLength: 40 }), btn = h('button.primary', 'Save');

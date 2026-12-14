@@ -37,7 +37,10 @@ export async function busy(button, label, fn) {
 
 export function dialog(content, { wide = false, onclose } = {}) {
   const d = h('dialog' + (wide ? '.wide' : ''), {}, content);
-  d.addEventListener('close', () => { d.remove(); onclose?.(); });
+  // The browser reports "close" a little later; take the window off the page at once so nobody can press its buttons again.
+  const finish = () => { if (!d.isConnected) return; d.remove(); onclose?.(); };
+  d.addEventListener('close', finish);
+  d.close = () => { HTMLDialogElement.prototype.close.call(d); finish(); };
   document.body.append(d);
   d.showModal();
   return d;

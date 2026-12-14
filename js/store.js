@@ -1,6 +1,9 @@
 import * as api from './api.js';
 
-export const S = { db: null, me: localStorage.getItem('bflat.me') };
+export const S = { db: null, me: localStorage.getItem('mixer.me') };
+
+export const APP = 'Rehearsal Mixer';
+export const bandName = () => S.db?.band || APP;
 
 export const member = id => S.db.members.find(m => m.id === id) || { id, name: 'Former member', instrument: '', color: 'white' };
 
