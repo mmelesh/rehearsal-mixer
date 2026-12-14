@@ -4,6 +4,7 @@ import { S, save, member, bandName } from './store.js';
 import { Engine } from './engine.js';
 import { importRecording, normalize, encodeMp3, mp3Delay, findClaps } from './audiofile.js';
 import { openAlign } from './align.js';
+import { ChordsPanel } from './chords.js';
 import { countIn, cueAt } from './countin.js';
 import { Metronome } from './metronome.js';
 import { MAX_SHIFT, keyAt, keyChoices, tidyKey } from './keys.js';
@@ -95,12 +96,15 @@ class Page {
     removeEventListener('keydown', this.onkey);
     this.lock?.release();
   }
+  get time() { return engine.now(); }
+  get trackEnd() { return engine.length; }
+  updated() { songUpdated(); }
   get beat() { return 60 / this.song.bpm; }
   get bar() { return this.beat * this.song.beats; }
   get musicStart() { return countIn(this.song).musicStart; }
   /** For listening one bar of count-in is enough. The whole of it is played for recording, or while there is nothing else. */
   setHome() { engine.home = this.song.tracks.length ? Math.max(0, this.musicStart - this.bar) : 0; }
-  get span() { return Math.max(engine.length, this.musicStart + 8 * this.bar); }
+  get span() { return Math.max(engine.length, this.musicStart + Math.max(8, this.chords?.planBars || 0) * this.bar); }
   ch(key) { return this.mix.channels[key] ??= { on: true, version: null, volume: 1, pan: 0, mute: false, solo: false }; }
   chosen(g) { const v = this.ch(g.key).version; return g.versions.find(t => t.id === v) || g.versions[0]; }
   remember() { localStorage.setItem(this.mixKey, JSON.stringify(this.mix)); }
@@ -124,13 +128,16 @@ class Page {
     this.loopBtns = h('div.seg', h('button', { onclick: () => this.mark('a'), title: 'Loop starts here' }, 'A'), h('button', { onclick: () => this.mark('b'), title: 'Loop ends here' }, 'B'), h('button', { onclick: () => this.setLoop(null), title: 'Play the whole song again' }, 'Clear'));
     const ruler = this.ruler();
     this.cue = this.cueScreen();
+    this.chords = new ChordsPanel(this);
     this.root.replaceChildren(
       h('header.top', h('button.quiet', { onclick: () => go(set ? { set: set.id } : {}) }, set ? `← ${set.name}` : '← Songs'), h('span.grow', ''), near(-1) || '', near(1) || ''),
       h('div.songhead', h('h1', song.title), h('span.dim.grow.num', [tidyKey(song.key), `${song.bpm} BPM`].filter(Boolean).join(' · ')), h('button', { onclick: () => editSong(song) }, 'Details'), h('button.primary', { onclick: () => this.upload() }, 'Add track')),
       h('div.transport', this.playBtn, h('button', { onclick: () => this.seek(engine.home), title: 'Back to the beginning' }, 'Start'), h('div.clock', this.clockText, this.barText),
         h('div.speed', h('span.dim', 'Speed'), this.rateInput, this.rateText), h('div.key', h('span.dim', 'Key'), h('div.seg', this.keyDown, this.keyList, this.keyUp)), this.loopBtns),
-      h('div.desk', ruler, this.clickRow(), this.groups.map(g => this.channelRow(g)), !this.groups.length && h('div.empty', h('p', 'No tracks yet. Record your part to the click, then press Add track.')), this.masterRow()),
-      h('div.cols', this.howTo(), h('section', h('h2', 'Saved mixes'), this.mixList()), song.notes && h('section', h('h2', 'Notes'), h('p.notes', song.notes))), this.cue);
+      this.chords.line,
+      h('div.desk', ruler, this.chords.strip, this.clickRow(), this.groups.map(g => this.channelRow(g)), !this.groups.length && h('div.empty', h('p', 'No tracks yet. Record your part to the click, then press Add track.')), this.masterRow()),
+      this.chords.section,
+      h('div.cols', this.howTo(), h('section', h('h2', 'Saved mixes'), this.mixList()), song.notes && h('section', h('h2', 'Notes'), h('p.notes', song.notes))), this.cue, this.chords.big);
     this.resize.observe(ruler);
     this.applyMix();
     this.load();
@@ -272,6 +279,7 @@ class Page {
     this.keyList.replaceChildren(...keyChoices(this.song.key, n).map(([value, label]) => h('option', { value: String(value) }, label)));
     this.keyList.value = String(n);
     this.keyList.classList.toggle('moved', n !== 0);
+    if (this.chords.keyShown !== n) { this.chords.keyShown = n; this.chords.paintKey(); }
     this.keyDown.disabled = n <= -MAX_SHIFT;
     this.keyUp.disabled = n >= MAX_SHIFT;
     clearTimeout(this.pitchTimer);
@@ -356,6 +364,7 @@ class Page {
   paintHead() {
     if (this.shown !== engine.playing) this.paintTransport();
     this.paintCue();
+    this.chords.update(engine.now(), engine.playing);
     const t = engine.now(), beatNo = Math.floor(t / this.beat + 1e-3), bar = Math.floor(beatNo / this.song.beats) - this.song.countBars + 1;
     const a = clock(t), b = bar < 1 ? 'Count-in' : `Bar ${bar}, beat ${beatNo % this.song.beats + 1}`;
     if (this.clockText.textContent !== a) this.clockText.textContent = a;
@@ -369,10 +378,12 @@ class Page {
     this.cueWord = h('strong', '');
     this.cueBeat = h('span.num', '');
     this.cueSteps = h('ol', ['Listen', 'Clap', 'Get ready', 'Play'].map(s => h('li', s)));
-    return h('div.cue', { hidden: true }, this.cueWord, this.cueBeat, this.cueSteps, h('button', { onclick: () => this.toggle() }, 'Stop'));
+    this.cueFirst = h('div.first');
+    return h('div.cue', { hidden: true }, this.cueWord, this.cueBeat, this.cueFirst, this.cueSteps, h('button', { onclick: () => this.toggle() }, 'Stop'));
   }
   paintCue() {
     const cue = this.recording && engine.playing ? cueAt(this.song, engine.now()) : null, steps = ['listen', 'clap', 'ready', 'play'];
+    if (this.recording && engine.playing && !cue) { this.recording = false; this.chords.showBig(true); } // the count-in is over: go on with the chords
     const state = cue ? `${cue.step} ${cue.beat}` : '';
     if (state === this.cueState) return;
     this.cueState = state;
@@ -381,12 +392,15 @@ class Page {
     this.cue.className = `cue ${cue.step}`;
     this.cueWord.textContent = { listen: 'Listen', clap: 'Clap!', ready: 'Get ready', play: 'Play!' }[cue.step];
     this.cueBeat.textContent = cue.beat;
+    const first = cue.step === 'ready' || cue.step === 'play' ? this.chords.firstChord() : null;
+    this.cueFirst.replaceChildren(...(first ? [first] : []));
     this.cueBeat.animate?.([{ scale: 1.25 }, { scale: 1 }], { duration: 160, easing: 'ease-out' });
     [...this.cueSteps.children].forEach((li, i) => { li.className = i === steps.indexOf(cue.step) ? 'now' : ''; });
   }
   paintWaves() {
     if (page !== this) return;
     this.paintRuler();
+    this.chords.placeStrip(this.span);
     for (const [key, v] of this.views) {
       const c = engine.channels.get(key), box = sizeCanvas(v.canvas);
       if (!c || !this.ch(key).on) continue;

@@ -6,6 +6,8 @@ A small free app for bands that rehearse at a distance. Everybody records a part
 - Mixer with volume, pan, mute, solo and shared mixes
 - Speed from 50% to 150% without changing the pitch, and looping
 - Everybody can listen and record in their own key; the app transposes each track for each listener
+- Chords from a [Jazzbook](https://jazzbook.app) or iReal Pro link, shown bar by bar in the key you hear, with corrections
+- Arrangement: which part, how many bars, who leads, with notes on screen while you play
 - Click with tempo, count-in and its own volume
 - Takes audio and video files; only the sound is kept
 - Clap along with the count-in and the app lines your track up by itself
@@ -33,4 +35,4 @@ You can also fork this repository and host the page yourself with GitHub Pages.
 
 ## Third-party code
 
-[Signalsmith Stretch](https://www.npmjs.com/package/signalsmith-stretch) (MIT), [lamejs](https://www.npmjs.com/package/@breezystack/lamejs) (LGPL-3.0), [Sofia Sans Condensed](https://www.npmjs.com/package/@fontsource-variable/sofia-sans-condensed) (OFL-1.1).
+Chord chart parsing from [Jazzbook](https://github.com/ytkimirti/jazzbook) (MIT), [Signalsmith Stretch](https://www.npmjs.com/package/signalsmith-stretch) (MIT), [lamejs](https://www.npmjs.com/package/@breezystack/lamejs) (LGPL-3.0), [Sofia Sans Condensed](https://www.npmjs.com/package/@fontsource-variable/sofia-sans-condensed) (OFL-1.1).

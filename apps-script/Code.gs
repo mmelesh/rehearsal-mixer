@@ -120,6 +120,36 @@ var ACTIONS = {
     });
   },
 
+  /** The harmony of a song, read by the page from a Jazzbook or iReal Pro link. Without a chart the chords are removed. */
+  saveChart: function (a) {
+    return change_(function (db) {
+      var s = find_(db.songs, a.songId, 'Song'), c = a.chart;
+      if (!c) { delete s.chart; return; }
+      var edits = {};
+      Object.keys(c.edits || {}).slice(0, 500).forEach(function (i) {
+        var text = text_(c.edits[i], 80);
+        if (/^\d{1,4}$/.test(i) && text) edits[i] = text;
+      });
+      s.chart = {
+        title: text_(c.title, 120), composer: text_(c.composer, 120), style: text_(c.style, 60),
+        key: text_(c.key, 4), music: String(c.music || '').slice(0, 12000),
+        barScale: [0.5, 1, 2].indexOf(Number(c.barScale)) >= 0 ? Number(c.barScale) : 1, edits: edits
+      };
+      if (!s.chart.music) throw fail_('bad_request', 'The chart is empty');
+      if (!s.key) s.key = text_(a.key, 20);
+    });
+  },
+
+  /** The arrangement: which part of the chords, for how many bars, who leads, and a note. */
+  savePlan: function (a) {
+    return change_(function (db) {
+      var s = find_(db.songs, a.songId, 'Song');
+      s.plan = (a.plan || []).slice(0, 200).map(function (b) {
+        return { part: text_(b.part, 12), bars: num_(b.bars, 0.5, 400, 8), note: text_(b.note, 80), memberId: text_(b.memberId, 40) };
+      });
+    });
+  },
+
   deleteSong: function (a) {
     return change_(function (db) {
       var s = find_(db.songs, a.id, 'Song');
