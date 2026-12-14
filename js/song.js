@@ -1,0 +1,412 @@
+import { h, toast, busy, dialog, ask, field, clock, shortDate, decibels, sizeCanvas, drawWave, cssColor } from './ui.js';
+import * as api from './api.js';
+import { S, save, member } from './store.js';
+import { Engine } from './engine.js';
+import { importRecording, normalize, encodeMp3, mp3Delay, findClaps } from './audiofile.js';
+import { openAlign } from './align.js';
+
+let ctx, engine, page = null, go, editSong;
+const decoded = new Map(); // fileId -> Promise<AudioBuffer>, only for the open song
+const DEFAULT_MIX = { rate: 1, master: 0.8, clickVolume: 0.6 };
+
+export function onSongEvents(h) { ({ go, editSong } = h); }
+
+function audio() {
+  if (ctx) return;
+  try { navigator.audioSession.type = 'playback'; } catch { /* iPhone only: play even when the ring switch is off */ }
+  ctx = new AudioContext({ latencyHint: 'playback' });
+  engine = new Engine(ctx);
+}
+
+/** Tracks grouped into mixer channels: one per person and part, newest version first. */
+function channelsOf(song) {
+  const groups = new Map(), order = S.db.members.map(m => m.id);
+  for (const t of song.tracks) {
+    const key = `${t.memberId}|${t.part}`;
+    if (!groups.has(key)) groups.set(key, { key, member: member(t.memberId), part: t.part, versions: [] });
+    groups.get(key).versions.push(t);
+  }
+  for (const g of groups.values()) {
+    g.versions.sort((a, b) => b.version - a.version);
+    g.name = g.part === g.member.instrument ? g.member.name : `${g.member.name}, ${g.part}`;
+  }
+  return [...groups.values()].sort((a, b) => order.indexOf(a.member.id) - order.indexOf(b.member.id) || a.part.localeCompare(b.part));
+}
+
+export function openSong(root, song, set) { audio(); page = new Page(root, song, set); page.build(); }
+export function closeSong() {
+  if (!page) return;
+  page.close();
+  page = null;
+  engine.stop();
+  engine.clear();
+  decoded.clear();
+}
+/** The database changed: rebuild the screen but keep playing. Returns false when no song is open. */
+export function songUpdated() {
+  if (!page) return false;
+  const song = S.db.songs.find(s => s.id === page.song.id);
+  if (!song) { toast('This song was deleted.', true); go({}); return true; }
+  page.song = song;
+  page.set = page.set && S.db.setlists.find(l => l.id === page.set.id);
+  page.build();
+  return true;
+}
+
+class Page {
+  constructor(root, song, set) {
+    Object.assign(this, { root, song, set, views: new Map(), mixKey: `bflat.mix.${song.id}` });
+    let saved = {};
+    try { saved = JSON.parse(localStorage.getItem(this.mixKey)) || {}; } catch { /* broken settings: start fresh */ }
+    this.mix = { ...DEFAULT_MIX, click: song.click, channels: {}, ...saved };
+    engine.position = 0;
+    engine.loop = null;
+    this.resize = new ResizeObserver(() => this.paintWaves());
+    this.onkey = e => {
+      if (e.code !== 'Space' || e.target.closest('input:not([type=range]), textarea, select, button, summary, dialog')) return;
+      e.preventDefault();
+      this.toggle();
+    };
+    addEventListener('keydown', this.onkey);
+    const frame = () => { this.paintHead(); this.raf = requestAnimationFrame(frame); };
+    this.raf = requestAnimationFrame(frame);
+  }
+  close() {
+    cancelAnimationFrame(this.raf);
+    clearTimeout(this.rateTimer);
+    this.resize.disconnect();
+    removeEventListener('keydown', this.onkey);
+    this.lock?.release();
+  }
+  get beat() { return 60 / this.song.bpm; }
+  get bar() { return this.beat * this.song.beats; }
+  get musicStart() { return this.song.countBars * this.bar; }
+  get span() { return Math.max(engine.length, this.musicStart + 8 * this.bar); }
+  ch(key) { return this.mix.channels[key] ??= { on: true, version: null, volume: 1, pan: 0, mute: false, solo: false }; }
+  chosen(g) { const v = this.ch(g.key).version; return g.versions.find(t => t.id === v) || g.versions[0]; }
+  remember() { localStorage.setItem(this.mixKey, JSON.stringify(this.mix)); }
+
+  // ---- screen ----
+  build() {
+    const { song, set } = this, ids = set?.songIds || [], at = ids.indexOf(song.id);
+    const near = by => ids[at + by] && h('button.quiet', { onclick: () => go({ song: ids[at + by], set: set.id }, true) }, by < 0 ? '← Previous' : 'Next →');
+    document.title = song.title;
+    this.groups = channelsOf(song);
+    this.views.clear();
+    this.resize.disconnect();
+    this.playBtn = h('button.playbtn', { onclick: () => this.toggle() });
+    this.clockText = h('span', '0:00');
+    this.barText = h('small', ' ');
+    this.rateText = h('b', '');
+    this.rateInput = h('input', { type: 'range', min: 50, max: 150, step: 1, 'aria-label': 'Speed', title: 'Double-click for 100%', oninput: () => this.setRate(this.rateInput.value / 100), ondblclick: () => this.setRate(1) });
+    this.loopBtns = h('div.seg', h('button', { onclick: () => this.mark('a'), title: 'Loop starts here' }, 'A'), h('button', { onclick: () => this.mark('b'), title: 'Loop ends here' }, 'B'), h('button', { onclick: () => this.setLoop(null) }, 'Clear loop'));
+    const ruler = this.ruler();
+    this.root.replaceChildren(
+      h('header.top', h('button.quiet', { onclick: () => go(set ? { set: set.id } : {}) }, set ? `← ${set.name}` : '← Songs'), h('span.grow', ''), near(-1) || '', near(1) || ''),
+      h('div.songhead', h('h1', song.title), h('span.dim.grow.num', [song.key, `${song.bpm} BPM`].filter(Boolean).join(' · ')), h('button', { onclick: () => editSong(song) }, 'Details'), h('button.primary', { onclick: () => this.upload() }, 'Add track')),
+      h('div.transport', this.playBtn, h('button', { onclick: () => this.seek(0), title: 'Back to the beginning' }, 'Start'), h('div.clock', this.clockText, this.barText),
+        h('div.speed', h('span.dim', 'Speed'), this.rateInput, this.rateText), this.loopBtns),
+      h('div.desk', ruler, this.clickRow(), this.groups.map(g => this.channelRow(g)), !this.groups.length && h('div.empty', h('p', 'No tracks yet. Record your part to the click, then press Add track.')), this.masterRow()),
+      h('div.cols', this.howTo(), h('section', h('h2', 'Saved mixes'), this.mixList()), song.notes && h('section', h('h2', 'Notes'), h('p.notes', song.notes))));
+    this.resize.observe(ruler);
+    this.applyMix();
+    this.load();
+    this.paintTransport();
+    this.paintWaves();
+  }
+  ruler() {
+    this.rulerCanvas = h('canvas');
+    this.rulerHead = h('div.head');
+    const wave = h('div.wave', this.rulerCanvas, this.rulerHead);
+    let from = null, box;
+    const time = e => Math.max(0, Math.min(1, (e.clientX - box.left) / box.width)) * this.span;
+    wave.addEventListener('pointerdown', e => { box = wave.getBoundingClientRect(); from = { x: e.clientX, t: time(e) }; wave.setPointerCapture(e.pointerId); });
+    wave.addEventListener('pointermove', e => {
+      if (!from || Math.abs(e.clientX - from.x) <= 8) return;
+      const t = time(e), a = Math.floor(Math.min(from.t, t) / this.bar + 0.2) * this.bar, b = Math.ceil(Math.max(from.t, t) / this.bar - 0.2) * this.bar; // whole bars
+      this.draft = b > a ? { a, b } : null;
+      this.paintRuler();
+    });
+    wave.addEventListener('pointerup', e => {
+      if (!from) return;
+      const click = Math.abs(e.clientX - from.x) <= 8, { t } = from, draft = this.draft;
+      from = this.draft = null;
+      if (click) this.seek(t); else if (draft) this.setLoop(draft);
+      this.paintRuler();
+    });
+    wave.addEventListener('pointercancel', () => { from = this.draft = null; this.paintRuler(); });
+    return h('div.ch.ruler', h('span.dim.small', 'Drag to loop a section'), wave, h('span', ''));
+  }
+  clickRow() {
+    const bpm = h('input.bpm', { type: 'number', min: 30, max: 300, step: 'any', value: this.song.bpm, inputMode: 'decimal', 'aria-label': 'Click tempo, BPM', onchange: () => this.setBpm(bpm) });
+    const modes = this.song.countBars ? [['all', 'Whole song'], ['count', 'Count-in'], ['off', 'Off']] : [['all', 'Whole song'], ['off', 'Off']];
+    this.clickSeg = h('div.seg', modes.map(([value, label]) => h('button', { value, onclick: () => { this.mix.click = value; this.applyMix(); this.remember(); } }, label)));
+    return h('div.ch', h('div.strip', h('span.part', 'Click')), h('div.mid', h('label.row', bpm, h('span.dim', 'BPM')), this.clickSeg),
+      h('div.faders.one', this.fader('Volume', () => this.mix.clickVolume, v => { this.mix.clickVolume = v; engine.setClickVolume(v); })));
+  }
+  masterRow() {
+    return h('div.ch', h('div.strip', h('span.part', 'Master')), h('span', ''), h('div.faders.one', this.fader('Volume', () => this.mix.master, v => { this.mix.master = v; engine.setMaster(v); })));
+  }
+  /** Volume slider: the middle is 0 dB, the right end is +12 dB. */
+  fader(label, get, set) {
+    const out = h('output', ''), show = () => { out.textContent = decibels(get()) + ' dB'; };
+    const input = h('input', { type: 'range', min: 0, max: 2, step: 0.01, value: Math.sqrt(get()), 'aria-label': label, title: 'Double-click for 0 dB',
+      oninput: () => { set(input.value ** 2); show(); this.remember(); }, ondblclick: () => { input.value = 1; input.dispatchEvent(new Event('input')); } });
+    show();
+    return h('div.knob', h('span', label, out), input);
+  }
+  pushMix(key) { const m = this.ch(key); engine.setMix(key, { volume: m.volume, mute: m.mute, solo: m.solo, panValue: m.pan }); }
+  channelRow(g) {
+    const m = this.ch(g.key), t = this.chosen(g), v = { color: g.member.color };
+    const mixed = () => { this.pushMix(g.key); this.remember(); };
+    const panText = () => Math.abs(m.pan) < 0.02 ? 'C' : `${m.pan < 0 ? 'L' : 'R'}${Math.round(Math.abs(m.pan) * 100)}`, panOut = h('output', panText());
+    const pan = h('input', { type: 'range', min: -1, max: 1, step: 0.02, value: m.pan, 'aria-label': 'Pan', title: 'Double-click for center',
+      oninput: () => { m.pan = +pan.value; panOut.textContent = panText(); mixed(); }, ondblclick: () => { pan.value = 0; pan.dispatchEvent(new Event('input')); } });
+    const light = (cls, prop, label) => {
+      const b = h('button.' + cls, { 'aria-pressed': m[prop], 'aria-label': label, title: label, onclick: () => { m[prop] = !m[prop]; b.setAttribute('aria-pressed', m[prop]); mixed(); } }, cls.toUpperCase());
+      return b;
+    };
+    const version = h('select', { 'aria-label': `${g.name}: version`, value: m.on ? t.id : '', onchange: () => {
+      m.on = !!version.value;
+      if (m.on) m.version = version.value === g.versions[0].id ? null : version.value; // null follows the newest version
+      this.remember();
+      this.build();
+    } }, g.versions.map(x => h('option', { value: x.id }, `v${x.version}, ${shortDate(x.createdAt)}`)), h('option', { value: '' }, 'Off'));
+    v.canvas = h('canvas');
+    v.msg = h('div.msg', m.on ? 'Loading…' : 'Off');
+    v.head = h('div.head');
+    v.wave = h('div.wave', { onclick: e => { const r = v.wave.getBoundingClientRect(); this.seek((e.clientX - r.left) / r.width * this.span); } }, v.canvas, v.msg, v.head);
+    this.views.set(g.key, v);
+    return h('div.ch' + (m.on ? '' : '.off'),
+      h('div.strip', { color: g.member.color, title: t.notes || '' }, h('span.part', g.name), h('button', { 'aria-label': `${g.name}: track options`, onclick: () => this.trackDialog(g, t) }, '⋯'), version), v.wave,
+      h('div.faders', light('m', 'mute', 'Mute'), light('s', 'solo', 'Solo'), this.fader('Volume', () => m.volume, x => { m.volume = x; mixed(); }), h('div.knob', h('span', 'Pan', panOut), pan)));
+  }
+  mixList() {
+    const use = x => {
+      const s = structuredClone(x.settings);
+      this.mix = { ...DEFAULT_MIX, click: this.song.click, ...s, channels: s.channels || {} };
+      this.remember();
+      this.build();
+      toast(`Mix “${x.name}” loaded`);
+    };
+    const remove = async (x, b) => {
+      if (await ask(`Delete mix “${x.name}”?`, 'The tracks stay.', 'Delete mix') && await busy(b, '…', () => save('deleteMix', { songId: this.song.id, id: x.id }))) songUpdated();
+    };
+    return [h('p.dim', 'Volume, pan, versions and speed are remembered on this device. Save a mix to share it with the band.'),
+      this.song.mixes.length > 0 && h('div.mixes', this.song.mixes.map(x => h('span', h('button', { onclick: () => use(x) }, x.name, h('small.dim', member(x.memberId).name)), h('button', { 'aria-label': `Delete mix ${x.name}`, onclick: e => remove(x, e.currentTarget) }, '×')))),
+      h('div', h('button', { onclick: () => this.saveMix() }, 'Save this mix'))];
+  }
+  saveMix() {
+    const name = h('input', { required: true, maxLength: 60, placeholder: `Without ${member(S.me).instrument.toLowerCase() || 'me'}` }), btn = h('button.primary', 'Save mix');
+    const d = dialog(h('form', { onsubmit: async e => {
+      e.preventDefault();
+      if (await busy(btn, 'Saving…', () => save('saveMix', { songId: this.song.id, memberId: S.me, name: name.value, settings: this.mix }))) { d.close(); songUpdated(); }
+    } }, h('h2', 'Save this mix'), field('Name', name), h('div.end', h('button', { type: 'button', onclick: () => d.close() }, 'Cancel'), btn)));
+  }
+  howTo() {
+    const clap = this.song.countBars ? `Clap along with the first ${this.song.beats} clicks, then play. The claps line your track up with the others.` : 'This song has no count-in. Add one in Details, so that you can clap along and the app can line your track up.';
+    return h('section', h('h2', 'How to record your part'), h('ol.how', h('li', 'Put on headphones, so the other tracks do not get into your recording.'), h('li', 'Start recording on your phone, audio or video.'), h('li', 'Press Play for recording. The song starts from the count-in at 100% speed.'), h('li', clap), h('li', 'Press Add track and choose the file.')),
+      h('div', h('button', { onclick: () => {
+        engine.stop();
+        engine.setLoop(null);
+        this.setRate(1);
+        if (this.mix.click === 'off' && this.song.countBars) { this.mix.click = 'count'; this.applyMix(); this.remember(); }
+        engine.position = 0;
+        scrollTo({ top: 0 });
+        this.toggle();
+      } }, 'Play for recording')));
+  }
+
+  // ---- sound ----
+  applyMix() {
+    if (!this.song.countBars && this.mix.click === 'count') this.mix.click = 'off';
+    engine.setMaster(this.mix.master);
+    engine.setClickVolume(this.mix.clickVolume);
+    const next = { mode: this.mix.click, bpm: this.song.bpm, beats: this.song.beats, countBars: this.song.countBars };
+    if (Object.keys(next).some(k => engine.click[k] !== next[k])) engine.setClick(next);
+    this.setRate(Math.min(1.5, Math.max(0.5, this.mix.rate || 1)));
+    for (const b of this.clickSeg.children) b.setAttribute('aria-pressed', b.value === this.mix.click);
+  }
+  setRate(r) {
+    this.mix.rate = r;
+    this.rateInput.value = r * 100;
+    this.rateText.textContent = `${Math.round(r * 100)}%`;
+    this.remember();
+    clearTimeout(this.rateTimer);
+    if (engine.playing) this.rateTimer = setTimeout(() => engine.setRate(r), 120); else engine.setRate(r); // every change restarts the sound, so wait until the slider rests
+  }
+  async setBpm(input) {
+    const bpm = +input.value, back = () => { input.value = this.song.bpm; };
+    if (!(bpm >= 30 && bpm <= 300)) { back(); return toast('The tempo must be between 30 and 300 BPM.', true); }
+    if (bpm === this.song.bpm) return;
+    if (this.song.tracks.length && !await ask('Change the click?', `The tracks were recorded to ${this.song.bpm} BPM and will not follow the new click. To play the song slower or faster, use Speed instead.`, 'Change it')) return back();
+    try { await save('saveSong', { ...this.song, bpm }); songUpdated(); } catch (e) { toast(e.message, true); back(); }
+  }
+  load() {
+    const on = this.groups.filter(g => this.ch(g.key).on), keys = new Set(on.map(g => g.key)), files = new Set(on.map(g => this.chosen(g).fileId));
+    for (const key of [...engine.channels.keys()]) if (!keys.has(key)) engine.removeChannel(key);
+    for (const id of [...decoded.keys()]) if (!files.has(id)) decoded.delete(id); // phones have little memory
+    for (const g of on) this.loadChannel(g);
+  }
+  async loadChannel(g) {
+    const t = this.chosen(g), current = () => page === this && this.groups.includes(g) && this.ch(g.key).on, view = this.views.get(g.key);
+    try {
+      let job = decoded.get(t.fileId);
+      if (!job) {
+        job = api.getAudio(t.fileId).then(b => b.arrayBuffer()).then(b => ctx.decodeAudioData(b));
+        decoded.set(t.fileId, job);
+        job.catch(() => decoded.delete(t.fileId));
+      }
+      const [buffer, delay] = await Promise.all([job, mp3Delay()]);
+      if (!current()) return;
+      const old = engine.channels.get(g.key);
+      if (!old || old.buffer !== buffer || old.offset !== t.offset || old.cut !== t.cut) engine.setChannel(g.key, { buffer, offset: t.offset, cut: t.cut, delay });
+      this.pushMix(g.key);
+      view.msg.textContent = '';
+      this.paintWaves();
+    } catch (e) {
+      console.error(e);
+      if (current()) view.msg.replaceChildren(h('button', { onclick: ev => { ev.stopPropagation(); view.msg.textContent = 'Loading…'; this.loadChannel(g); } }, 'Not loaded, try again'));
+    }
+  }
+  toggle() {
+    ctx.resume(); // must happen inside the tap itself, or phones keep the sound off
+    if (engine.playing) { engine.stop(); this.lock?.release(); this.lock = null; } else {
+      engine.play();
+      navigator.wakeLock?.request('screen').then(l => { this.lock?.release(); this.lock = l; }).catch(() => {});
+    }
+    this.paintTransport();
+  }
+  seek(t) { engine.seek(t); this.paintHead(); }
+  setLoop(l) { this.pending = null; engine.setLoop(l); this.paintTransport(); this.paintRuler(); }
+  mark(side) {
+    const n = { ...(engine.loop || this.pending), [side]: engine.now() };
+    if (n.b - n.a > 0.25) return this.setLoop({ a: n.a, b: n.b });
+    this.setLoop(null);
+    this.pending = { [side]: n[side] };
+    toast(side === 'a' ? 'Loop start set. Press B where it ends.' : 'Loop end set. Press A where it starts.');
+    this.paintTransport();
+  }
+
+  // ---- drawing ----
+  paintTransport() {
+    const on = this.shown = engine.playing, [a, b, clear] = this.loopBtns.children, l = engine.loop || this.pending || {};
+    this.playBtn.classList.toggle('on', on);
+    this.playBtn.textContent = on ? '■' : '▶︎';
+    this.playBtn.setAttribute('aria-label', on ? 'Stop' : 'Play');
+    a.setAttribute('aria-pressed', l.a !== undefined);
+    b.setAttribute('aria-pressed', l.b !== undefined);
+    clear.disabled = l.a === undefined && l.b === undefined;
+  }
+  paintHead() {
+    if (this.shown !== engine.playing) this.paintTransport();
+    const t = engine.now(), beatNo = Math.floor(t / this.beat + 1e-3), bar = Math.floor(beatNo / this.song.beats) - this.song.countBars + 1;
+    const a = clock(t), b = bar < 1 ? 'Count-in' : `Bar ${bar}, beat ${beatNo % this.song.beats + 1}`;
+    if (this.clockText.textContent !== a) this.clockText.textContent = a;
+    if (this.barText.textContent !== b) this.barText.textContent = b;
+    const width = this.rulerHead.parentElement.clientWidth - 2, x = `translateX(${Math.min(1, t / this.span) * width}px)`;
+    this.rulerHead.style.transform = x;
+    for (const v of this.views.values()) v.head.style.transform = x;
+  }
+  paintWaves() {
+    if (page !== this) return;
+    this.paintRuler();
+    for (const [key, v] of this.views) {
+      const c = engine.channels.get(key), box = sizeCanvas(v.canvas);
+      if (!c || !this.ch(key).on) continue;
+      const shift = c.delay - c.offset;
+      drawWave(box, c.buffer, shift, this.span + shift, cssColor(v.color), c.cut + shift);
+    }
+  }
+  paintRuler() {
+    const { c, w, h: height, dpr } = sizeCanvas(this.rulerCanvas), x = t => t / this.span * w, l = this.draft || engine.loop;
+    c.fillStyle = '#2c3135';
+    c.fillRect(0, 0, x(this.musicStart), height);
+    if (l) {
+      c.fillStyle = '#f3d33c44';
+      c.fillRect(x(l.a), 0, x(l.b) - x(l.a), height);
+      c.fillStyle = '#f3d33c';
+      c.fillRect(x(l.a), 0, 2 * dpr, height);
+      c.fillRect(x(l.b) - 2 * dpr, 0, 2 * dpr, height);
+    }
+    let every = 1;
+    while (x(this.bar * every) < 34 * dpr) every *= 2;
+    c.font = `600 ${14 * dpr}px "Sofia Sans Condensed", sans-serif`;
+    c.textBaseline = 'middle';
+    for (let k = 0; k * this.bar < this.span; k++) {
+      const no = k - this.song.countBars, main = no >= 0 && no % every === 0, at = Math.round(x(k * this.bar));
+      c.fillStyle = main ? '#a3adb4' : '#59626a';
+      if (main || x(this.bar) > 5 * dpr) c.fillRect(at, main ? 0 : height * 0.65, dpr, height);
+      if (main) c.fillText(no + 1, at + 5 * dpr, height / 2);
+    }
+  }
+
+  // ---- tracks ----
+  align(trackId, message) {
+    const g = this.groups.find(x => x.versions.some(t => t.id === trackId)), t = g?.versions.find(x => x.id === trackId);
+    if (!g || !engine.channels.get(g.key) || this.chosen(g).id !== trackId) return toast('Wait until the track is loaded.', true);
+    const others = this.groups.filter(x => x !== g && engine.channels.get(x.key)).map(x => ({ key: x.key, label: x.name, color: x.member.color }));
+    openAlign({ engine, ctx, song: this.song, key: g.key, color: g.member.color, name: `${g.name} v${t.version}`, others, message,
+      onsave: async ({ offset, cut }) => { await save('saveTrack', { songId: this.song.id, id: t.id, offset, cut }); songUpdated(); } });
+    this.paintTransport();
+  }
+  trackDialog(g, t) {
+    const notes = h('textarea', { value: t.notes, maxLength: 500, placeholder: 'Second take, quieter solo…' }), title = `${g.name} v${t.version}`;
+    const download = e => busy(e.currentTarget, 'Preparing…', async () => {
+      const a = h('a', { href: URL.createObjectURL(await api.getAudio(t.fileId)), download: `${this.song.title} - ${g.part} - ${g.member.name} v${t.version}.mp3` });
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    });
+    const remove = async b => {
+      if (!await ask(`Delete ${title}?`, 'It will disappear for everybody. The file goes to the trash on Google Drive, where it stays for 30 days.', 'Delete track')) return;
+      if (await busy(b, 'Deleting…', () => save('deleteTrack', { songId: this.song.id, id: t.id }))) { d.close(); songUpdated(); }
+    };
+    const btn = h('button.primary', { onclick: async () => { if (await busy(btn, 'Saving…', () => save('saveTrack', { songId: this.song.id, id: t.id, notes: notes.value }))) { d.close(); songUpdated(); } } }, 'Save note');
+    const d = dialog(h('div.body', h('h2', title), h('p.dim', `Added ${shortDate(t.createdAt)}, ${clock(t.duration)} long`),
+      h('div.row', h('button', { onclick: () => { d.close(); this.align(t.id); } }, 'Line up with the others'), h('button', { onclick: download }, 'Download MP3')), field('Note', notes),
+      h('div.end', h('button.quiet.danger.left', { onclick: e => remove(e.currentTarget) }, 'Delete track'), h('button', { onclick: () => d.close() }, 'Close'), btn)));
+  }
+  upload() {
+    const { song } = this, beat = this.beat;
+    const file = h('input', { type: 'file', accept: 'audio/*,video/*,.m4a,.mp3,.wav,.aac,.flac,.ogg,.mp4,.mov,.webm', required: true });
+    const part = h('input', { value: member(S.me).instrument, required: true, maxLength: 40, list: 'parts' });
+    const who = h('select', { value: S.me, onchange: () => { part.value = member(who.value).instrument; } }, S.db.members.map(m => h('option', { value: m.id }, m.name)));
+    const parts = [...new Set([...S.db.members.map(m => m.instrument), ...S.db.songs.flatMap(s => s.tracks.map(t => t.part))])].filter(Boolean);
+    const stereo = h('input', { type: 'checkbox' }), notes = h('input', { maxLength: 500 });
+    const stage = h('p.dim', { role: 'status' }), bar = h('progress', { max: 1, hidden: true }), err = h('p.error', { role: 'alert' });
+    const btn = h('button.primary', 'Add track'), cancel = h('button', { type: 'button', onclick: () => d.close() }, 'Cancel');
+    let working = false;
+
+    const run = async () => {
+      const rec = await importRecording(file.files[0], { stereo: stereo.checked, onStage: s => { stage.textContent = s; } });
+      const clap = song.countBars ? findClaps(rec.channels[0], song.bpm, song.beats) : null;
+      const offset = clap === null ? 0 : -clap, cut = clap === null ? 0 : (song.beats - 0.5) * beat; // the claps themselves stay silent in the mix
+      normalize(rec.channels, clap === null ? 0 : cut - offset);
+      stage.textContent = 'Making a small MP3…';
+      const mp3 = await encodeMp3(rec.channels, p => { bar.value = p; });
+      bar.removeAttribute('value');
+      stage.textContent = 'Saving to Google Drive…';
+      const r = await save('addTrack', { songId: song.id, memberId: who.value, part: part.value, notes: notes.value, stereo: stereo.checked, duration: rec.duration, offset, cut, data: await api.blobToBase64(mp3) });
+      await api.rememberAudio(r.fileId, mp3);
+      d.close();
+      if (page !== this) return toast('Track added');
+      const t = S.db.songs.find(s => s.id === song.id).tracks.find(x => x.id === r.trackId);
+      Object.assign(this.ch(`${t.memberId}|${t.part}`), { on: true, version: null });
+      this.remember();
+      songUpdated();
+      await this.loadChannel(this.groups.find(g => g.versions.includes(t)));
+      this.align(t.id, clap !== null ? `Found your claps ${clap.toFixed(1)} seconds into the recording and lined them up with the click. Press Play to check.` : 'No claps found. Drag your track (the lower one) until it sits right with the others.');
+    };
+    const d = dialog(h('form', { onsubmit: async e => {
+      e.preventDefault();
+      if (working) return;
+      working = btn.disabled = cancel.disabled = true;
+      err.textContent = '';
+      bar.hidden = false;
+      bar.removeAttribute('value');
+      try { await run(); } catch (ex) { console.error(ex); err.textContent = ex.message; stage.textContent = ''; bar.hidden = true; } finally { working = btn.disabled = cancel.disabled = false; }
+    } }, h('h2', 'Add track'), field('Audio or video file', file), h('div.two', field('Who is playing', who), field('Part', part)), h('datalist', { id: 'parts' }, parts.map(value => h('option', { value }))), field('Note', notes),
+    h('label.check', stereo, h('span', 'Keep stereo', h('span.dim.small', { style: 'display:block' }, 'For a backing track or a full mix. One voice or instrument is better without it.'))), stage, bar, err, h('div.end', cancel, btn)));
+    d.addEventListener('cancel', e => { if (working) e.preventDefault(); });
+  }
+}
