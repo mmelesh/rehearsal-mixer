@@ -4,6 +4,7 @@ import { S, save, member, bandName } from './store.js';
 import { Engine } from './engine.js';
 import { importRecording, normalize, encodeMp3, mp3Delay, findClaps } from './audiofile.js';
 import { openAlign } from './align.js';
+import { countIn, cueAt } from './countin.js';
 import { Metronome } from './metronome.js';
 import { MAX_SHIFT, keyAt, keyChoices, tidyKey } from './keys.js';
 
@@ -72,7 +73,8 @@ class Page {
     try { saved = JSON.parse(localStorage.getItem(this.mixKey)) || {}; } catch { /* broken settings: start fresh */ }
     this.mix = { ...DEFAULT_MIX, click: song.click, channels: {}, ...saved };
     this.transpose = song.keys?.[S.me] || 0;
-    engine.position = 0;
+    this.setHome();
+    engine.position = engine.home;
     engine.loop = null;
     this.resize = new ResizeObserver(() => this.paintWaves());
     this.onkey = e => {
@@ -95,7 +97,9 @@ class Page {
   }
   get beat() { return 60 / this.song.bpm; }
   get bar() { return this.beat * this.song.beats; }
-  get musicStart() { return this.song.countBars * this.bar; }
+  get musicStart() { return countIn(this.song).musicStart; }
+  /** For listening one bar of count-in is enough. The whole of it is played for recording, or while there is nothing else. */
+  setHome() { engine.home = this.song.tracks.length ? Math.max(0, this.musicStart - this.bar) : 0; }
   get span() { return Math.max(engine.length, this.musicStart + 8 * this.bar); }
   ch(key) { return this.mix.channels[key] ??= { on: true, version: null, volume: 1, pan: 0, mute: false, solo: false }; }
   chosen(g) { const v = this.ch(g.key).version; return g.versions.find(t => t.id === v) || g.versions[0]; }
@@ -119,13 +123,14 @@ class Page {
     this.keyUp = h('button', { 'aria-label': 'Half a tone higher', onclick: () => this.setTranspose(this.transpose + 1) }, '+');
     this.loopBtns = h('div.seg', h('button', { onclick: () => this.mark('a'), title: 'Loop starts here' }, 'A'), h('button', { onclick: () => this.mark('b'), title: 'Loop ends here' }, 'B'), h('button', { onclick: () => this.setLoop(null), title: 'Play the whole song again' }, 'Clear'));
     const ruler = this.ruler();
+    this.cue = this.cueScreen();
     this.root.replaceChildren(
       h('header.top', h('button.quiet', { onclick: () => go(set ? { set: set.id } : {}) }, set ? `← ${set.name}` : '← Songs'), h('span.grow', ''), near(-1) || '', near(1) || ''),
       h('div.songhead', h('h1', song.title), h('span.dim.grow.num', [tidyKey(song.key), `${song.bpm} BPM`].filter(Boolean).join(' · ')), h('button', { onclick: () => editSong(song) }, 'Details'), h('button.primary', { onclick: () => this.upload() }, 'Add track')),
-      h('div.transport', this.playBtn, h('button', { onclick: () => this.seek(0), title: 'Back to the beginning' }, 'Start'), h('div.clock', this.clockText, this.barText),
+      h('div.transport', this.playBtn, h('button', { onclick: () => this.seek(engine.home), title: 'Back to the beginning' }, 'Start'), h('div.clock', this.clockText, this.barText),
         h('div.speed', h('span.dim', 'Speed'), this.rateInput, this.rateText), h('div.key', h('span.dim', 'Key'), h('div.seg', this.keyDown, this.keyList, this.keyUp)), this.loopBtns),
       h('div.desk', ruler, this.clickRow(), this.groups.map(g => this.channelRow(g)), !this.groups.length && h('div.empty', h('p', 'No tracks yet. Record your part to the click, then press Add track.')), this.masterRow()),
-      h('div.cols', this.howTo(), h('section', h('h2', 'Saved mixes'), this.mixList()), song.notes && h('section', h('h2', 'Notes'), h('p.notes', song.notes))));
+      h('div.cols', this.howTo(), h('section', h('h2', 'Saved mixes'), this.mixList()), song.notes && h('section', h('h2', 'Notes'), h('p.notes', song.notes))), this.cue);
     this.resize.observe(ruler);
     this.applyMix();
     this.load();
@@ -222,8 +227,13 @@ class Page {
     } }, h('h2', 'Save this mix'), field('Name', name), h('div.end', h('button', { type: 'button', onclick: () => d.close() }, 'Cancel'), btn)));
   }
   howTo() {
-    const clap = this.song.countBars ? `Clap along with the first ${this.song.beats} clicks, then play. The claps line your track up with the others.` : 'This song has no count-in. Add one in Details, so that you can clap along and the app can line your track up.';
-    return h('section', h('h2', 'How to record your part'), h('ol.how', h('li', 'Put on headphones, so the other tracks do not get into your recording.'), h('li', 'Start recording on your phone, audio or video.'), h('li', 'Press Play for recording. The song starts from the count-in at 100% speed.'), h('li', clap), h('li', 'Press Add track and choose the file.')),
+    const { listenBars, readyBars } = countIn(this.song), bars = n => n === 1 ? 'one bar' : `${n} bars`;
+    const steps = this.song.countBars ? [
+      listenBars > 0 && `Listen to ${bars(listenBars)} of click.`,
+      `Clap on all ${this.song.beats} clicks of the ${listenBars ? 'next' : 'first'} bar. The claps line your track up with the others.`,
+      readyBars > 0 ? `Let ${bars(readyBars)} go by, then play your part.` : 'Play your part from the next bar.'
+    ] : ['This song has no count-in. Add one in Details, so that you can clap along and the app can line your track up.'];
+    return h('section', h('h2', 'How to record your part'), h('ol.how', h('li', 'Put on headphones, so the other tracks do not get into your recording.'), h('li', 'Start recording on your phone, audio or video.'), h('li', 'Press Play for recording. The screen shows what to do next.'), steps.filter(Boolean).map(s => h('li', s)), h('li', 'Press Add track and choose the file.')),
       h('div', h('button', { onclick: () => {
         engine.stop();
         engine.setLoop(null);
@@ -232,11 +242,13 @@ class Page {
         engine.position = 0;
         scrollTo({ top: 0 });
         this.toggle();
+        this.recording = true;
       } }, 'Play for recording')));
   }
 
   // ---- sound ----
   applyMix() {
+    this.setHome();
     if (!this.song.countBars && this.mix.click === 'count') this.mix.click = 'off';
     engine.setMaster(this.mix.master);
     engine.setClickVolume(this.mix.clickVolume);
@@ -313,6 +325,7 @@ class Page {
   }
   toggle() {
     ctx.resume(); // must happen inside the tap itself, or phones keep the sound off
+    this.recording = false;
     if (engine.playing) { engine.stop(); this.lock?.release(); this.lock = null; } else {
       engine.play();
       navigator.wakeLock?.request('screen').then(l => { this.lock?.release(); this.lock = l; }).catch(() => {});
@@ -342,6 +355,7 @@ class Page {
   }
   paintHead() {
     if (this.shown !== engine.playing) this.paintTransport();
+    this.paintCue();
     const t = engine.now(), beatNo = Math.floor(t / this.beat + 1e-3), bar = Math.floor(beatNo / this.song.beats) - this.song.countBars + 1;
     const a = clock(t), b = bar < 1 ? 'Count-in' : `Bar ${bar}, beat ${beatNo % this.song.beats + 1}`;
     if (this.clockText.textContent !== a) this.clockText.textContent = a;
@@ -349,6 +363,26 @@ class Page {
     const width = this.rulerHead.parentElement.clientWidth - 2, x = `translateX(${Math.min(1, t / this.span) * width}px)`;
     this.rulerHead.style.transform = x;
     for (const v of this.views.values()) v.head.style.transform = x;
+  }
+  /** Big instructions that can be read from where the player stands. */
+  cueScreen() {
+    this.cueWord = h('strong', '');
+    this.cueBeat = h('span.num', '');
+    this.cueSteps = h('ol', ['Listen', 'Clap', 'Get ready', 'Play'].map(s => h('li', s)));
+    return h('div.cue', { hidden: true }, this.cueWord, this.cueBeat, this.cueSteps, h('button', { onclick: () => this.toggle() }, 'Stop'));
+  }
+  paintCue() {
+    const cue = this.recording && engine.playing ? cueAt(this.song, engine.now()) : null, steps = ['listen', 'clap', 'ready', 'play'];
+    const state = cue ? `${cue.step} ${cue.beat}` : '';
+    if (state === this.cueState) return;
+    this.cueState = state;
+    this.cue.hidden = !cue;
+    if (!cue) return;
+    this.cue.className = `cue ${cue.step}`;
+    this.cueWord.textContent = { listen: 'Listen', clap: 'Clap!', ready: 'Get ready', play: 'Play!' }[cue.step];
+    this.cueBeat.textContent = cue.beat;
+    this.cueBeat.animate?.([{ scale: 1.25 }, { scale: 1 }], { duration: 160, easing: 'ease-out' });
+    [...this.cueSteps.children].forEach((li, i) => { li.className = i === steps.indexOf(cue.step) ? 'now' : ''; });
   }
   paintWaves() {
     if (page !== this) return;
@@ -364,6 +398,15 @@ class Page {
     const { c, w, h: height, dpr } = sizeCanvas(this.rulerCanvas), x = t => t / this.span * w, l = this.draft || engine.loop;
     c.fillStyle = '#2c3135';
     c.fillRect(0, 0, x(this.musicStart), height);
+    if (this.song.countBars) {
+      const { clapStart, bar } = countIn(this.song), width = x(bar);
+      c.fillStyle = '#4a5259';
+      c.fillRect(x(clapStart), 0, width, height);
+      c.font = `600 ${13 * dpr}px "Sofia Sans Condensed", sans-serif`;
+      c.textBaseline = 'middle';
+      c.fillStyle = '#eceff1';
+      if (c.measureText('clap').width + 4 * dpr < width) c.fillText('clap', x(clapStart) + (width - c.measureText('clap').width) / 2, height / 2);
+    }
     if (l) {
       c.fillStyle = '#f3d33c44';
       c.fillRect(x(l.a), 0, x(l.b) - x(l.a), height);
@@ -426,7 +469,7 @@ class Page {
     const run = async () => {
       const rec = await importRecording(file.files[0], { stereo: stereo.checked, onStage: s => { stage.textContent = s; } });
       const clap = song.countBars ? findClaps(rec.channels[0], song.bpm, song.beats) : null;
-      const offset = clap === null ? 0 : -clap, cut = clap === null ? 0 : (song.beats - 0.5) * beat; // the claps themselves stay silent in the mix
+      const { clapStart } = countIn(song), offset = clap === null ? 0 : clapStart - clap, cut = clap === null ? 0 : clapStart + (song.beats - 0.5) * beat; // the claps themselves stay silent in the mix
       normalize(rec.channels, clap === null ? 0 : cut - offset);
       stage.textContent = 'Making a small MP3…';
       const mp3 = await encodeMp3(rec.channels, p => { bar.value = p; });

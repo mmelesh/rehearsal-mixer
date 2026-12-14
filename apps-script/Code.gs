@@ -89,15 +89,19 @@ var ACTIONS = {
     return change_(function (db) {
       var isNew = !a.id;
       var s = upsert_(db.songs, a.id);
-      var oldTitle = s.title;
+      var oldTitle = s.title, old = { bpm: s.bpm, beats: s.beats, countBars: s.countBars };
       s.title = text_(a.title, 100, 'Title');
       s.key = text_(a.key, 20);
       s.notes = text_(a.notes, 4000);
       s.bpm = num_(a.bpm, 30, 300, 100);
       s.beats = Math.round(num_(a.beats, 1, 12, 4));
-      s.countBars = Math.round(num_(a.countBars, 0, 8, 2));
+      s.countBars = Math.round(num_(a.countBars, 0, 8, 4));
       s.click = ['all', 'count', 'off'].indexOf(a.click) >= 0 ? a.click : 'all';
       if (isNew) { s.tracks = []; s.mixes = []; s.createdAt = now_(); }
+      if (!isNew && old.bpm === s.bpm && old.beats === s.beats && old.countBars !== s.countBars) {
+        var later = (s.countBars - old.countBars) * s.beats * 60 / s.bpm; // a longer count-in: the music starts later, so do the tracks
+        s.tracks.forEach(function (t) { t.offset += later; t.cut = t.cut ? Math.max(0, t.cut + later) : 0; });
+      }
       var moved = Math.round(num_(a.moveBy, -11, 11, 0));
       if (moved) { // the band plays the song in a new key: recordings and personal keys keep their real pitch
         s.tracks.forEach(function (t) { t.shift = shift_((t.shift || 0) - moved); });

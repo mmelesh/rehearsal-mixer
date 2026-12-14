@@ -101,6 +101,14 @@ dialog.wide { width: min(1000px, calc(100vw - 16px)); } dialog form, dialog .bod
 .swatches { display: flex; gap: 8px; } .swatches label { width: 38px; height: 38px; border-radius: 6px; background: var(--c); cursor: pointer; display: grid; place-items: center; } .swatches input { appearance: none; min-height: 0; width: 14px; height: 14px; padding: 0; margin: 0; border: 0; border-radius: 50%; background: none; } .swatches input:checked { background: #0d0f10; } .swatches label:focus-within { outline: 2px solid var(--ink); outline-offset: 2px; }
 #toast { position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom)); translate: -50% 0; background: var(--ink); color: #0d0f10; padding: 11px 16px; border-radius: 7px; max-width: min(520px, calc(100vw - 32px)); opacity: 0; pointer-events: none; transition: opacity .15s; z-index: 50; } #toast.show { opacity: 1; } #toast.bad { background: var(--red); }
 
+/* instructions during the count-in, readable from across the room */
+.cue { position: fixed; inset: 0; z-index: 30; display: grid; place-content: center; justify-items: center; gap: 1vh; text-align: center; background: var(--desk); color: var(--ink); font-family: var(--cond); }
+.cue[hidden] { display: none; }
+.cue strong { font-size: min(24vw, 30vh); line-height: 1; font-weight: 800; } .cue .num { font-size: min(34vw, 34vh); line-height: 1; font-weight: 800; }
+.cue ol { list-style: none; display: flex; gap: 8px 22px; flex-wrap: wrap; justify-content: center; margin: 3vh 0; padding: 0; font-size: 22px; opacity: .85; } .cue li.now { font-weight: 800; text-decoration: underline; text-underline-offset: 6px; text-decoration-thickness: 3px; }
+.cue.clap { background: var(--yellow); color: #171300; } .cue.play { background: var(--play); color: #07150e; }
+.cue button { min-width: 120px; }  .cue.clap button, .cue.play button { background: #0002; border-color: #0005; color: inherit; }
+
 #update { position: fixed; left: 50%; bottom: calc(16px + env(safe-area-inset-bottom)); translate: -50% 0; z-index: 40; display: flex; align-items: center; gap: 10px; width: min(420px, calc(100vw - 24px)); padding: 10px 10px 10px 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 6px 24px #0009; }
 #update .quiet { padding: 0; width: 42px; font-size: 22px; }
 body:has(#update) #toast { bottom: calc(92px + env(safe-area-inset-bottom)); }

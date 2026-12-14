@@ -26,6 +26,7 @@ export class Engine {
     this.groups = [];
     this.loop = null;
     this.position = 0;
+    this.home = 0; // where the song waits after it has ended
     this.playing = false;
     this.passes = [];
     this.run = 0;
@@ -166,7 +167,7 @@ export class Engine {
       }
     } else if (t >= lastEnd) {
       this.stop();
-      this.position = 0;
+      this.position = this.home;
       this.onended?.();
     }
   }

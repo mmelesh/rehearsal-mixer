@@ -3,6 +3,7 @@ import * as api from './api.js';
 import { S, APP, bandName, member, save } from './store.js';
 import { MAJOR_KEYS, MINOR_KEYS, keyDistance, parseKey, tidyKey } from './keys.js';
 import { watchForUpdates } from './update.js';
+import { DEFAULT_BARS } from './countin.js';
 import { openSong, closeSong, songUpdated, onSongEvents, tempoClick } from './song.js';
 
 const app = $('#app');
@@ -81,7 +82,7 @@ function songRow(s, open, before, after) {
     h('span.who', players.map(m => h('span', { color: m.color }, m.name))), after);
 }
 function songDialog(song) {
-  const s = song || { title: '', key: '', notes: '', bpm: 100, beats: 4, countBars: 2, click: 'all' };
+  const s = song || { title: '', key: '', notes: '', bpm: 100, beats: 4, countBars: DEFAULT_BARS, click: 'all' };
   const num = (value, min, max, step = 1) => h('input', { type: 'number', value, min, max, step, required: true, inputMode: 'decimal' });
   const f = {
     title: h('input', { value: s.title, required: true, maxLength: 100 }), key: keyOfSong(tidyKey(s.key)),
@@ -91,7 +92,7 @@ function songDialog(song) {
   const tempo = tempoField(f.bpm, f.beats, s);
   const d = dialog(h('form', { onsubmit: async e => {
     e.preventDefault();
-    const tempo = +f.bpm.value !== s.bpm || +f.beats.value !== s.beats || +f.countBars.value !== s.countBars;
+    const tempo = +f.bpm.value !== s.bpm || +f.beats.value !== s.beats; // another count-in is fine: the server moves the tracks along with it
     if (song?.tracks.length && tempo && !await ask('Change the click?', `The tracks were recorded to the old click (${s.bpm} BPM) and will not follow the new one. To play the song slower or faster, use Speed instead.`, 'Change it')) return;
     let moveBy = 0;
     const distance = keyDistance(s.key, f.key.value);

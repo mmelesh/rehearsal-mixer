@@ -1,11 +1,12 @@
 import { h, dialog, busy, sizeCanvas, drawWave, cssColor, clock } from './ui.js';
 import { findClaps } from './audiofile.js';
+import { countIn } from './countin.js';
 
 /** Window for sliding one track against the click and another track. Changes are heard at once and kept only after Save. */
 export function openAlign({ engine, ctx, song, key, color, name, others, message, onsave }) {
-  const ch = engine.channels.get(key), before = { offset: ch.offset, cut: ch.cut }, beat = 60 / song.bpm;
+  const ch = engine.channels.get(key), before = { offset: ch.offset, cut: ch.cut }, { beat, clapStart } = countIn(song);
   const MAX = 30, MIN = 0.25; // seconds visible at the two ends of the zoom slider
-  let { offset, cut } = ch, left = -beat, span = Math.max(6, beat * song.beats * 2.5), saved = false, ref = others[0]?.key || '', raf, timer;
+  let { offset, cut } = ch, left = clapStart - beat, span = Math.max(6, beat * song.beats * 2.5), saved = false, ref = others[0]?.key || '', raf, timer;
   engine.stop();
   engine.setLoop(null);
   // Here only the track and the one it is compared with are heard, at normal speed. The mixer gets its settings back on close.
@@ -31,8 +32,8 @@ export function openAlign({ engine, ctx, song, key, color, name, others, message
   const claps = h('button', { onclick: () => {
     const b = ch.buffer, pcm = b.sampleRate === 44100 ? b.getChannelData(0) : resample(b.getChannelData(0), b.sampleRate), t = findClaps(pcm, song.bpm, song.beats);
     if (t === null) { status.textContent = 'No claps found. Line the track up by hand.'; return; }
-    offset = ch.delay - t;
-    left = -beat;
+    offset = clapStart + ch.delay - t;
+    left = clapStart - beat;
     status.textContent = `Claps found ${(t - ch.delay).toFixed(1)} seconds into the recording. Press Play to check.`;
     apply();
   } }, 'Find claps again');
@@ -46,7 +47,7 @@ export function openAlign({ engine, ctx, song, key, color, name, others, message
     cancelAnimationFrame(raf);
     clearTimeout(timer);
     engine.stop();
-    engine.position = 0;
+    engine.position = engine.home;
     engine.setRate(rate);
     for (const [id, m] of mixer) engine.setMix(id, m);
     if (!saved && engine.channels.get(key) === ch) engine.setChannel(key, { buffer: ch.buffer, delay: ch.delay, shift: ch.shift, fixed: ch.fixed, ...before });

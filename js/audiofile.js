@@ -160,7 +160,7 @@ async function collect(file, v, stbl, { type, freq, ch }) {
  * Looks for `claps` evenly spaced claps (one per beat) near the start of the recording.
  * Returns the time of the first one in seconds, or null when nothing convincing is found.
  */
-export function findClaps(pcm, bpm, claps = 4, searchSeconds = 45) {
+export function findClaps(pcm, bpm, claps = 4, searchSeconds = 60) {
   const hop = Math.round(RATE * 0.004), beat = 60 / bpm;
   const frames = Math.floor(Math.min(pcm.length, (searchSeconds + claps * beat) * RATE) / hop) - 1;
   if (frames < 50) return null;
