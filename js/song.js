@@ -1,10 +1,10 @@
 import { h, toast, busy, dialog, ask, field, clock, shortDate, decibels, sizeCanvas, drawWave, cssColor } from './ui.js';
 import * as api from './api.js';
-import { S, save, member, bandName } from './store.js';
+import { S, save, member, bandName, instrumentsOf } from './store.js';
 import { Engine } from './engine.js';
 import { importRecording, normalize, encodeMp3, mp3Delay, findClaps } from './audiofile.js';
 import { openAlign } from './align.js';
-import { ChordsPanel } from './chords.js';
+import { ChordsPanel } from './arrangement.js';
 import { countIn, cueAt } from './countin.js';
 import { Metronome } from './metronome.js';
 import { MAX_SHIFT, keyAt, keyChoices, tidyKey } from './keys.js';
@@ -41,7 +41,8 @@ function channelsOf(song) {
   }
   for (const g of groups.values()) {
     g.versions.sort((a, b) => b.version - a.version);
-    g.name = g.part === g.member.instrument ? g.member.name : `${g.member.name}, ${g.part}`;
+    const plays = instrumentsOf(g.member);
+    g.name = plays.length === 1 && g.part === plays[0] ? g.member.name : `${g.member.name}, ${g.part}`;
   }
   return [...groups.values()].sort((a, b) => order.indexOf(a.member.id) - order.indexOf(b.member.id) || a.part.localeCompare(b.part));
 }
@@ -133,7 +134,7 @@ class Page {
       h('header.top', h('button.quiet', { onclick: () => go(set ? { set: set.id } : {}) }, set ? `← ${set.name}` : '← Songs'), h('span.grow', ''), near(-1) || '', near(1) || ''),
       h('div.songhead', h('h1', song.title), h('span.dim.grow.num', [tidyKey(song.key), `${song.bpm} BPM`].filter(Boolean).join(' · ')), h('button', { onclick: () => editSong(song) }, 'Details'), h('button.primary', { onclick: () => this.upload() }, 'Add track')),
       h('div.transport', this.playBtn, h('button', { onclick: () => this.seek(engine.home), title: 'Back to the beginning' }, 'Start'), h('div.clock', this.clockText, this.barText),
-        h('div.speed', h('span.dim', 'Speed'), this.rateInput, this.rateText), h('div.key', h('span.dim', 'Key'), h('div.seg', this.keyDown, this.keyList, this.keyUp)), this.loopBtns),
+        h('div.speed', { onpointerdown: () => this.tempoHint() }, h('span.dim', 'Speed'), this.rateInput, this.rateText), h('div.key', h('span.dim', 'Key'), h('div.seg', this.keyDown, this.keyList, this.keyUp)), this.loopBtns),
       this.chords.line,
       h('div.desk', ruler, this.chords.strip, this.clickRow(), this.groups.map(g => this.channelRow(g)), !this.groups.length && h('div.empty', h('p', 'No tracks yet. Record your part to the click, then press Add track.')), this.masterRow()),
       this.chords.section,
@@ -171,7 +172,7 @@ class Page {
     const bpm = h('input.bpm', { type: 'number', min: 30, max: 300, step: 'any', value: this.song.bpm, inputMode: 'decimal', 'aria-label': 'Click tempo, BPM', onchange: () => this.setBpm(bpm) });
     const modes = this.song.countBars ? [['all', 'Whole song'], ['count', 'Count-in'], ['off', 'Off']] : [['all', 'Whole song'], ['off', 'Off']];
     this.clickSeg = h('div.seg', modes.map(([value, label]) => h('button', { value, onclick: () => { this.mix.click = value; this.applyMix(); this.remember(); } }, label)));
-    return h('div.ch', h('div.strip', h('span.part', 'Click')), h('div.mid', h('label.row', bpm, h('span.dim', 'BPM')), this.clickSeg),
+    return h('div.ch', h('div.strip', h('span.part', 'Click')), h('div.mid', h('label.row', { onpointerdown: () => this.tempoHint() }, this.bpmInput = bpm, h('span.dim', 'BPM')), this.clickSeg),
       h('div.faders.one', this.fader('Volume', () => this.mix.clickVolume, v => { this.mix.clickVolume = v; engine.setClickVolume(v); })));
   }
   masterRow() {
@@ -214,6 +215,7 @@ class Page {
   mixList() {
     const use = x => {
       const s = structuredClone(x.settings);
+      if (engine.playing && (s.rate ?? 1) !== this.mix.rate) engine.stop();
       this.mix = { ...DEFAULT_MIX, click: this.song.click, ...s, channels: s.channels || {} };
       this.remember();
       this.build();
@@ -227,7 +229,7 @@ class Page {
       h('div', h('button', { onclick: () => this.saveMix() }, 'Save this mix'))];
   }
   saveMix() {
-    const name = h('input', { required: true, maxLength: 60, placeholder: `Without ${member(S.me).instrument.toLowerCase() || 'me'}` }), btn = h('button.primary', 'Save mix');
+    const name = h('input', { required: true, maxLength: 60, placeholder: `Without ${instrumentsOf(member(S.me))[0]?.toLowerCase() || 'me'}` }), btn = h('button.primary', 'Save mix');
     const d = dialog(h('form', { onsubmit: async e => {
       e.preventDefault();
       if (await busy(btn, 'Saving…', () => save('saveMix', { songId: this.song.id, memberId: S.me, name: name.value, settings: this.mix }))) { d.close(); songUpdated(); }
@@ -335,11 +337,12 @@ class Page {
     ctx.resume(); // must happen inside the tap itself, or phones keep the sound off
     this.recording = false;
     if (engine.playing) { engine.stop(); this.lock?.release(); this.lock = null; } else {
-      engine.play();
+      engine.play().then(() => page === this && this.paintTransport());
       navigator.wakeLock?.request('screen').then(l => { this.lock?.release(); this.lock = l; }).catch(() => {});
     }
     this.paintTransport();
   }
+  tempoHint() { if (engine.playing) toast('Press Stop to change the tempo.'); }
   seek(t) { engine.seek(t); this.paintHead(); }
   setLoop(l) { this.pending = null; engine.setLoop(l); this.paintTransport(); this.paintRuler(); }
   mark(side) {
@@ -355,6 +358,7 @@ class Page {
   paintTransport() {
     const on = this.shown = engine.playing, [a, b, clear] = this.loopBtns.children, l = engine.loop || this.pending || {};
     this.playBtn.classList.toggle('on', on);
+    this.rateInput.disabled = this.bpmInput.disabled = on; // a new tempo would restart the sound in the middle of a phrase
     this.playBtn.textContent = on ? '■' : '▶︎';
     this.playBtn.setAttribute('aria-label', on ? 'Stop' : 'Play');
     a.setAttribute('aria-pressed', l.a !== undefined);
@@ -470,14 +474,22 @@ class Page {
   upload() {
     const { song } = this, beat = this.beat;
     const file = h('input', { type: 'file', accept: 'audio/*,video/*,.m4a,.mp3,.wav,.aac,.flac,.ogg,.mp4,.mov,.webm', required: true });
-    const part = h('input', { value: member(S.me).instrument, required: true, maxLength: 40, list: 'parts' });
+    const firstOf = id => instrumentsOf(member(id))[0] || '', choices = h('div.choices');
+    const part = h('input', { value: firstOf(S.me), required: true, maxLength: 40, list: 'parts' });
     const key = this.keySelect(this.transpose), fixed = h('input', { type: 'checkbox', checked: DRUMS.test(part.value) });
     part.addEventListener('change', () => { fixed.checked = DRUMS.test(part.value); });
-    const who = h('select', { value: S.me, onchange: () => { part.value = member(who.value).instrument; fixed.checked = DRUMS.test(part.value); key.value = String(who.value === S.me ? this.transpose : song.keys?.[who.value] || 0); } }, S.db.members.map(m => h('option', { value: m.id }, m.name)));
-    const parts = [...new Set([...S.db.members.map(m => m.instrument), ...S.db.songs.flatMap(s => s.tracks.map(t => t.part))])].filter(Boolean);
+    const who = h('select', { value: S.me, onchange: () => { part.value = firstOf(who.value); offer(); fixed.checked = DRUMS.test(part.value); key.value = String(who.value === S.me ? this.transpose : song.keys?.[who.value] || 0); } }, S.db.members.map(m => h('option', { value: m.id }, m.name)));
+    const parts = [...new Set([...S.db.members.flatMap(instrumentsOf), ...S.db.songs.flatMap(s => s.tracks.map(t => t.part))])].filter(Boolean);
     const stereo = h('input', { type: 'checkbox' }), notes = h('input', { maxLength: 500 });
     const stage = h('p.dim', { role: 'status' }), bar = h('progress', { max: 1, hidden: true }), err = h('p.error', { role: 'alert' });
     const btn = h('button.primary', 'Add track'), cancel = h('button', { type: 'button', onclick: () => d.close() }, 'Cancel');
+    // Somebody who plays several instruments picks one with a press.
+    const offer = () => {
+      const plays = instrumentsOf(member(who.value));
+      choices.replaceChildren(...(plays.length > 1 ? plays.map(i => h('button', { type: 'button', 'aria-pressed': part.value === i, onclick: () => { part.value = i; part.dispatchEvent(new Event('change')); } }, i)) : []));
+    };
+    part.addEventListener('change', offer);
+    offer();
     let working = false;
 
     const run = async () => {
@@ -508,7 +520,7 @@ class Page {
       bar.hidden = false;
       bar.removeAttribute('value');
       try { await run(); } catch (ex) { console.error(ex); err.textContent = ex.message; stage.textContent = ''; bar.hidden = true; } finally { working = btn.disabled = cancel.disabled = false; }
-    } }, h('h2', 'Add track'), field('Audio or video file', file), h('div.two', field('Who is playing', who), field('Part', part)), h('datalist', { id: 'parts' }, parts.map(value => h('option', { value }))), h('div.two', field('Recorded in', key), field('Note', notes)), this.fixedCheck(fixed),
+    } }, h('h2', 'Add track'), field('Audio or video file', file), h('div.two', field('Who is playing', who), field('Part', part)), choices, h('datalist', { id: 'parts' }, parts.map(value => h('option', { value }))), h('div.two', field('Recorded in', key), field('Note', notes)), this.fixedCheck(fixed),
     h('label.check', stereo, h('span', 'Keep stereo', h('span.dim.small', { style: 'display:block' }, 'For a backing track or a full mix. One voice or instrument is better without it.'))), stage, bar, err, h('div.end', cancel, btn)));
     d.addEventListener('cancel', e => { if (working) e.preventDefault(); });
   }

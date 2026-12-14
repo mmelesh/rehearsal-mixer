@@ -1,11 +1,12 @@
 // The harmony and the arrangement of a song.
 // chart: the chords as written once, read from a Jazzbook or iReal Pro link: { title, composer, style, key, music, barScale, edits }.
 //        edits: corrected bars, { written bar number: 'D-7 G7' }, in the key of the chart.
-// plan:  how the band plays it, a list of blocks: { part, bars, note, memberId }. `part` names a part of the chart
-//        ('A', 'A2', 'all'…) or is '' for bars without chords. An empty plan means the form goes round to the end.
+// plan:  how the band plays it, a list of blocks: { part, bars, note, memberId, chords, key }. `part` names a part of the
+//        chart ('A', 'A2', 'all'…). A block can have its own chords instead: 'D-7 G7 | C^7 | %', written in `key`. With neither
+//        it has no chords. An empty plan means the form of the chart goes round to the end.
 import { findLinks, parseLink } from '../vendor/jazzbook/ireal.js';
 import { parseMusic, buildMeasures, expandForm, resolvedChords, slotDurations, timeBeats } from '../vendor/jazzbook/chart.js';
-import { displayChord, chordParts, transposeKey } from '../vendor/jazzbook/chords.js';
+import { displayChord, chordParts, transposeKey, MAJOR_KEYS, MINOR_KEYS } from '../vendor/jazzbook/chords.js';
 import { normalizeChord } from '../vendor/jazzbook/textchart.js';
 import { parseKey, keyDistance, tidyKey } from './keys.js';
 
@@ -113,7 +114,7 @@ export function partsOf(chart) {
   if (later.join() !== round1.join()) add('later', 'Whole form, no intro', later);
   if (final.join() !== round1.join()) add('last', 'Whole form, with the ending', final);
 
-  const named = [], count = {};
+  const named = [], count = {}, sequence = [];
   for (const order of [round1, final]) {
     const groups = [];
     for (let k = 0; k < order.length; k++) {
@@ -124,23 +125,53 @@ export function partsOf(chart) {
     if (groups.length < 2) continue;
     for (const g of groups) {
       const original = sound(g.order, measures), now = sound(g.order, fixed);
-      if (named.some(x => x.name === g.name && x.original === original && x.now === now)) continue;
-      named.push({ name: g.name, original, now });
+      const known = named.find(x => x.name === g.name && x.original === original && x.now === now);
+      if (known) { if (order === round1) sequence.push(known.id); continue; }
       count[g.name] = (count[g.name] || 0) + 1;
       const id = count[g.name] === 1 ? g.name : g.name + count[g.name];
+      named.push({ name: g.name, original, now, id });
+      if (order === round1) sequence.push(id);
       add(id, id, g.order);
     }
   }
+  parts.sequence = sequence;
   return parts;
+}
+/** The parts of one round of the form in the order they are played: ['A', 'A2', 'B', 'A']. The whole form when it has no parts. */
+export const formOf = chart => { const { sequence } = partsOf(chart); return sequence.length ? sequence : ['all']; };
+
+/** Chords for an input field, the way people type them: Fmaj7 and Bø7 for the F^7 and Bh7 of the chart format. */
+export const typedText = text => text.replace(/\^(?=\d)/g, 'maj').replace(/\^/g, 'Δ').replace(/h/g, 'ø');
+/** "A minor" as the chart format writes it: "A-". */
+const shortKey = key => { const k = parseKey(key); return k ? (k.minor ? MINOR_KEYS : MAJOR_KEYS)[k.pc] : 'C'; };
+const wordsOf = slots => slots.map(x => x.hold ? '/' : x.chord ? plain(x.chord) : 'N.C.').join(' ');
+
+/** Reads the own chords of a block: bars separated by |, % repeats the bar before. `wrong` is the first word that is not a chord. */
+export function parseBars(text) {
+  const bars = [];
+  for (const piece of String(text || '').trim().replace(/^\||\|$/g, '').split('|')) {
+    if (/^\s*[%x]\s*$/i.test(piece)) { bars.push(bars.at(-1) || []); continue; }
+    const { slots, wrong } = parseBar(piece);
+    if (wrong) return { bars: [], wrong };
+    bars.push(slots);
+  }
+  return { bars: bars.some(b => b.length) ? bars : [], wrong: null };
+}
+/** Own chords moved by `shift` semitones, spelled for `key` ("C minor"). */
+export function transposeBars(text, shift, key) {
+  return parseBars(text).bars.map(slots => wordsOf(slots.map(x => x.chord ? { chord: displayChord(x.chord, shift, shortKey(key), 'auto') } : x))).join(' | ');
 }
 
 /**
  * What sounds where. Positions are in bars of the song; 0 is the first bar after the count-in.
- * bars: { at, length, measure, block, round }, events: { at, length, chord }, blocks: { at, length, ...plan item }.
+ * bars: { at, length, measure, block, round } of the written chart, events: { at, length, chord, key },
+ * blocks: { at, length, own, missing, ...plan item }.
  */
 export class Harmony {
-  constructor(chart, plan = []) {
+  constructor(chart, plan = [], { key = '', beats = 4 } = {}) {
     this.chart = chart || null;
+    this.key = key || (chart ? chartKey(chart) : '');
+    this.beats = beats;
     this.measures = chart ? measuresOf(chart) : [];
     this.parts = chart ? partsOf(chart) : [];
     this.scale = chart ? chart.barScale / timeBeats(meterOf(chart).time) : 1;
@@ -151,15 +182,24 @@ export class Harmony {
     this.round = 0;
     this.endless = !plan.length && !!chart;
     plan.forEach((item, i) => {
-      const block = { ...item, index: i, at: this.end, length: item.bars, missing: !!item.part && !this.part(item.part) };
+      const own = parseBars(item.chords).bars, block = { ...item, index: i, at: this.end, length: item.bars, own: own.length > 0, missing: !own.length && !!item.part && !this.part(item.part) };
       this.blocks.push(block);
-      const order = this.part(item.part)?.order || [], stop = this.end + item.bars;
-      // A part shorter than its block goes round again, a longer one is cut.
+      const order = own.length ? [] : this.part(item.part)?.order || [], stop = this.end + item.bars;
+      // Chords that are shorter than their block go round again, longer ones are cut.
+      for (let n = 0; own.length && n < item.bars; n++) this.playOwn(own[n % own.length], block.at + n, Math.min(1, item.bars - n), item.key);
       while (order.length && this.end < stop - 1e-6 && this.bars.length < MAX_BARS) this.play(order, i, stop);
       this.end = stop;
     });
   }
   part(id) { return this.parts.find(p => p.id === id); }
+  add(event) { if (event.length > 1e-6) this.events.push(event); }
+  playOwn(slots, at, length, key) {
+    const before = this.events.at(-1), total = this.beats, hold = chord => ({ at, length, chord: chord.chord, key: chord.key });
+    if (!slots.length) { if (before && Math.abs(before.at + before.length - at) < 1e-6) this.add(hold(before)); return; }
+    const chords = slotDurations(slots, total < 10 ? `${total}4` : '44'), beats = total < 10 ? total : 4;
+    if (chords[0]?.beat !== 0 && before && Math.abs(before.at + before.length - at) < 1e-6) this.add({ ...hold(before), length: Math.min(length, (chords[0]?.beat ?? beats) / beats) });
+    for (const c of chords) if (c.beat / beats < length) this.add({ at: at + c.beat / beats, length: Math.min(c.beats / beats, length - c.beat / beats), chord: c.chord, key });
+  }
   play(order, block, stop = Infinity) {
     for (const i of order) {
       if (this.end >= stop - 1e-6) return;
@@ -167,7 +207,7 @@ export class Harmony {
       this.bars.push({ at: this.end, length, measure: i, block, round: this.round });
       for (const c of chordsIn(this.measures, i)) {
         const at = c.beat / m.beats * full;
-        if (at < length - 1e-6) this.events.push({ at: this.end + at, length: Math.min(c.beats / m.beats * full, length - at), chord: c.chord });
+        this.add({ at: this.end + at, length: Math.min(c.beats / m.beats * full, length - at), chord: c.chord, key: this.chart.key });
       }
       this.end += length;
     }
@@ -181,7 +221,7 @@ export class Harmony {
     this.reach(bar + 8);
     const i = find(this.events, bar), now = sounding(this.events[i], bar);
     let k = i + 1;
-    while (now && this.events[k] && sameChord(this.events[k].chord, now.chord)) k++;
+    while (now && this.events[k] && sameChord(this.events[k].chord, now.chord) && this.events[k].key === now.key) k++;
     const b = find(this.blocks, bar), block = sounding(this.blocks[b], bar);
     return { now, next: this.events[k] || null, bar: sounding(this.bars[find(this.bars, bar)], bar), block, nextBlock: this.blocks[b + 1] || null };
   }
@@ -191,11 +231,31 @@ export class Harmony {
     const here = this.at(from).bar, all = this.bars.filter(b => b.measure === measure);
     return (all.find(b => here && b.block === here.block && b.round === here.round) || all.find(b => b.at >= from) || all[0])?.at ?? null;
   }
-  /** The parts of a chord symbol, moved by `shift` semitones from the written key. */
-  symbol(chord, shift) {
-    if (!chord) return { root: 'N.C.', acc: '', qual: '' };
-    return chordParts(displayChord(chord, shift, transposeKey(this.chart.key, shift), 'auto'));
+
+  /** What is played in one bar of the song, beat by beat: [{ chord, key } or { hold }], empty when there are no chords. */
+  slotsAt(bar) {
+    const slots = [];
+    let last = null;
+    for (let b = 0; b < this.beats; b++) {
+      const at = bar + b / this.beats, event = sounding(this.events[find(this.events, at)], at);
+      if (!event) { if (last) slots.push({ chord: null }); last = null; continue; }
+      slots.push(last && sameChord(event.chord, last.chord) && event.key === last.key ? { hold: true } : { chord: event.chord, key: event.key });
+      last = event;
+    }
+    // "D-7 / G7 /" reads easier as "D-7 G7", and one chord needs no slashes at all.
+    const chords = slots.filter(x => !x.hold), each = this.beats / chords.length;
+    return slots.length === this.beats && chords.every((_, k) => !slots[Math.round(k * each)].hold) && Number.isInteger(each) ? chords : slots;
   }
+  /** The same bar as text that can be typed again, in the key of the song moved by `transpose`. */
+  textAt(bar, transpose = 0) { return wordsOf(this.slotsAt(bar).map(x => x.chord ? { chord: this.move(x, transpose) } : x)); }
+
+  /** A chord of an event in the key the listener hears: the key of the song moved by `transpose` semitones. */
+  move({ chord, key }, transpose) {
+    const shift = chartShift({ key }, this.key) + transpose;
+    return displayChord(chord, shift, transposeKey(shortKey(key), shift), 'auto');
+  }
+  /** The same, taken apart for showing: { root, acc, qual, bass }. */
+  symbol(event, transpose) { return event?.chord ? chordParts(this.move(event, transpose)) : { root: 'N.C.', acc: '', qual: '' }; }
 }
 
 const sounding = (item, bar) => item && bar < item.at + item.length - 1e-6 ? item : null;

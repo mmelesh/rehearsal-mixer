@@ -80,7 +80,7 @@ var ACTIONS = {
     return change_(function (db) {
       var m = upsert_(db.members, a.id);
       m.name = text_(a.name, 40, 'Name');
-      m.instrument = text_(a.instrument, 40);
+      m.instrument = text_(a.instrument, 120);
       m.color = text_(a.color, 12);
     });
   },
@@ -145,7 +145,7 @@ var ACTIONS = {
     return change_(function (db) {
       var s = find_(db.songs, a.songId, 'Song');
       s.plan = (a.plan || []).slice(0, 200).map(function (b) {
-        return { part: text_(b.part, 12), bars: num_(b.bars, 0.5, 400, 8), note: text_(b.note, 80), memberId: text_(b.memberId, 40) };
+        return { part: text_(b.part, 12), bars: num_(b.bars, 0.5, 400, 8), note: text_(b.note, 80), memberId: text_(b.memberId, 40), chords: text_(b.chords, 6000), key: text_(b.key, 20) };
       });
     });
   },

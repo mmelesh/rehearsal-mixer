@@ -1,0 +1,314 @@
+// Harmony on the song page. The arrangement is the main thing: the parts of the song in order, each with its bars, chords,
+// a note and who leads. The chart from Jazzbook is a store of ready parts for it.
+import { h, toast, busy, dialog, ask, field, clock } from './ui.js';
+import { S, save, member, instrumentsOf } from './store.js';
+import { keyAt, tidyKey } from './keys.js';
+import { countIn } from './countin.js';
+import { Harmony, readChart, chartShift, chartKey, meterOf, barsText, barText, parseBars, transposeBar, transposeBars, typedText, formOf } from './harmony.js';
+import { transposeKey } from '../vendor/jazzbook/chords.js';
+
+const JAZZBOOK = 'https://jazzbook.app';
+const OWN = 'own'; // value of "Own chords" in the list of parts
+const HELP = 'For example D-7 G7, Dm7 G7#9, Fmaj7/A or N.C. Chords share the bar evenly; a slash holds a chord for one more beat: D-7 / / G7.';
+
+const pieces = p => [p.root, p.acc && h('span.acc', p.acc), p.qual && h('sup', p.qual), p.bass && h('span.bass', `/${p.bass}`)];
+const chordInput = props => h('input', { autocomplete: 'off', autocapitalize: 'off', spellcheck: false, ...props });
+const onScreen = el => { const r = el.getBoundingClientRect(); return r.height > 0 && r.top >= 60 && r.bottom <= innerHeight; };
+
+export class ChordsPanel {
+  /** page: the song page. It has song, transpose, time, trackEnd, and can seek(), toggle() and updated(). */
+  constructor(page) {
+    this.page = page;
+    this.chart = page.song.chart || null;
+    this.plan = page.song.plan || [];
+    this.harmony = this.chart || this.plan.length ? this.harmonyOf(this.plan) : null;
+    this.line = h('div.now', { hidden: !this.harmony });
+    this.strip = h('div.ch.ruler.parts', { hidden: !this.plan.length }, h('span.dim.small', 'Arrangement'), this.stripWave = h('div.wave'), h('span', ''));
+    this.arrangement = h('section.chart');
+    this.chords = h('section.chart');
+    this.section = h('div', this.arrangement, this.chords);
+    this.big = h('div.cue.bigchords', { hidden: true });
+    if (this.harmony) this.buildLine();
+    this.segments = this.plan.length ? this.harmony.blocks.map(b => h('button', { color: this.colorOf(b), title: `${this.titleOf(b)}, ${barsText(b.length)}`, onclick: () => this.seekBar(b.at) }, this.titleOf(b))) : [];
+    this.stripWave.replaceChildren(...this.segments);
+    this.paintKey();
+    if (page.bigOpen) this.showBig(true);
+  }
+  harmonyOf(plan) { return new Harmony(this.chart, plan, { key: this.page.song.key, beats: this.page.song.beats }); }
+  /** Bars the arrangement takes; 0 when there is none. */
+  get planBars() { return this.plan.length ? this.harmony.end : 0; }
+  get songKey() { return this.page.song.key || (this.chart ? chartKey(this.chart) : ''); }
+  /** The key the listener hears, as text. */
+  get heardKey() { return this.songKey ? keyAt(this.songKey, this.page.transpose) : ''; }
+  symbol(event) {
+    const p = this.harmony.symbol(event, this.page.transpose), width = p.root.length + 0.5 * p.acc.length + 0.55 * p.qual.length + (p.bass ? 0.9 * (p.bass.length + 1) : 0);
+    const el = h('span.chord', pieces(p));
+    el.style.setProperty('--n', Math.max(1.6, width));
+    return el;
+  }
+  colorOf(block) { return block.memberId ? member(block.memberId).color : 'white'; }
+  partName(b) { return b.own ? 'own chords' : !b.part ? 'no chords' : ['all', 'later', 'last'].includes(b.part) ? 'whole form' : `part ${b.part}`; }
+  titleOf(block) { return block.note || this.partName(block).replace(/^./, c => c.toUpperCase()); }
+  /** Saves the arrangement; a block stores only what belongs to it. */
+  async storePlan(plan, message) {
+    await save('savePlan', { songId: this.page.song.id, plan: plan.map(({ part, bars, note, memberId, chords, key }) => ({ part, bars, note, memberId, chords: chords || '', key: chords ? key || '' : '' })) });
+    this.page.updated();
+    toast(message);
+  }
+
+  // ---- the line under the transport and the big view ----
+  buildLine() {
+    this.noteEl = h('span.note');
+    this.nowEl = h('span.current');
+    this.nextEl = h('span.next');
+    this.placeEl = h('span.dim.num');
+    this.soonEl = h('span.soon.grow');
+    this.line.replaceChildren(this.nowEl, this.nextEl, this.noteEl, this.placeEl, this.soonEl, h('button', { onclick: () => this.showBig(true) }, 'Big view'));
+    this.bigNote = h('div.note');
+    this.bigPlace = h('div.place.num');
+    this.bigNow = h('div.current');
+    this.bigNext = h('div.next');
+    this.bigSoon = h('div.soon');
+    this.bigPlay = h('button', { onclick: () => this.page.toggle() });
+    this.big.replaceChildren(this.bigNote, this.bigPlace, this.bigNow, this.bigNext, this.bigSoon, h('div.row', this.bigPlay, h('button', { onclick: () => this.showBig(false) }, 'Close')));
+    const hasChords = !!this.chart || this.harmony.events.length > 0;
+    for (const el of [this.nowEl, this.bigNow, this.bigNext]) el.hidden = !hasChords;
+  }
+
+  // ---- arrangement: every bar the band plays ----
+  buildArrangement() {
+    const { song, editing } = this.page, { bar } = countIn(song);
+    this.rows = [];
+    this.barCells = []; // [block][bar]
+    const head = h('div.row', h('h2', 'Arrangement'), h('span.dim.grow.num', this.plan.length ? [`${barsText(this.planBars)}, ${clock(this.planBars * bar)}`, this.heardKey].filter(Boolean).join(', ') : ''),
+      this.plan.length > 0 && h('button', { 'aria-pressed': !!editing, onclick: () => { this.page.editing = !editing; this.paintKey(); } }, editing ? 'Done' : 'Edit chords'),
+      h('button' + (this.plan.length ? '' : '.primary'), { onclick: () => this.editPlan() }, this.plan.length ? 'Edit parts' : 'Build the arrangement'));
+    if (!this.plan.length) {
+      this.arrangement.replaceChildren(head, h('p.dim', this.chart ? 'For now the form of the chart below goes round until the song ends. Build the arrangement to put the parts in your own order, add an intro with your own chords, and note who plays what.' : 'Write down the parts of the song in order: how many bars each one lasts, its chords, and who plays what. You see it while the song plays.'));
+      return;
+    }
+    this.arrangement.replaceChildren(head, h('p.dim', editing ? 'Press a bar to write its chords.' : 'Press a bar to play from it.'), h('div.partlist', this.harmony.blocks.map(b => {
+      const row = h('button.part', { color: this.colorOf(b), title: 'Play from here', onclick: () => this.seekBar(b.at) }, h('span.num.dim', `${b.at + 1}–${b.at + b.length}`), h('b', this.titleOf(b)),
+        h('span.dim', b.missing ? h('span.warn', `Part ${b.part} is not in the chart below`) : [b.note && this.partName(b), barsText(b.length)].filter(Boolean).join(', ')), b.memberId && h('span.chip', { color: this.colorOf(b) }, member(b.memberId).name));
+      this.lastBar = '';
+      const cells = Array.from({ length: Math.ceil(b.length) }, (_, n) => this.barCell(b, n));
+      this.rows.push(row);
+      this.barCells.push(cells);
+      return h('div.block', { color: this.colorOf(b) }, row, cells.some(c => c.filled) || editing ? h('div.form' + (editing ? '.fixing' : ''), cells) : '');
+    })));
+  }
+  barCell(b, n) {
+    const { editing } = this.page, slots = this.harmony.slotsAt(b.at + n), any = slots.some(x => x.chord), chords = slots.filter(x => !x.hold), text = this.harmony.textAt(b.at + n);
+    const same = n % 4 && any && chords.length === 1 && text === this.lastBar; // a repeat sign, but never at the start of a line
+    this.lastBar = text;
+    const cell = h('button.bar' + (any && chords.length > 1 ? '.many' : ''), { 'aria-label': `Bar ${b.at + n + 1}${text ? `, ${text}` : ''}`, onclick: () => this.page.editing ? this.writeBar(b, n) : this.seekBar(b.at + n) },
+      same ? h('span.dim', '٪') : any ? chords.map(x => this.symbol(x)) : h('span.dim', editing ? '+' : ''));
+    cell.filled = any;
+    return cell;
+  }
+  /** Writes the chords of one bar of the arrangement, or of several separated by |. */
+  writeBar(b, n) {
+    const { transpose } = this.page, at = b.at + n, written = !b.own && this.harmony.bars.find(x => x.block === b.index && x.at <= at + 1e-6 && x.at + x.length > at + 1e-6);
+    const input = chordInput({ value: typedText(this.harmony.textAt(at, transpose)), maxLength: 400, placeholder: 'D-7 G7', oninput: () => preview() });
+    const look = h('div.look'), err = h('p.error', { role: 'alert' }), btn = h('button.primary', 'Save'), everywhere = h('input', { type: 'checkbox' });
+    const preview = () => { const { bars, wrong } = parseBars(input.value); err.textContent = wrong ? `“${wrong}” is not a chord I can read.` : ''; btn.disabled = !!wrong; this.showTyped(look, bars); };
+    const d = dialog(h('form', { onsubmit: async e => {
+      e.preventDefault();
+      await busy(btn, 'Saving…', async () => {
+        const typed = parseBars(input.value).bars.length ? transposeBars(input.value, -transpose, this.songKey).split(' | ') : [''];
+        if (everywhere.checked && typed.length === 1 && typed[0]) {
+          const { chart } = this, edits = { ...chart.edits, [written.measure]: transposeBar(typed[0], -chartShift(chart, this.songKey), chart.key) };
+          await this.store({ ...chart, edits }, 'Saved in the chart');
+        } else {
+          // From now on this part has its own chords: what it played until now, with the new bars in place.
+          const all = Array.from({ length: Math.ceil(b.length) }, (_, k) => this.harmony.textAt(b.at + k));
+          typed.forEach((t, k) => { if (n + k < all.length) all[n + k] = t; });
+          const chords = all.some(Boolean) ? all.map(t => t || 'N.C.').join(' | ') : '';
+          await this.storePlan(this.plan.map((x, i) => i === b.index ? { ...x, part: '', chords, key: this.songKey } : x), 'Saved');
+        }
+        d.close();
+      });
+    } }, h('h2', `${this.titleOf(b)}, bar ${n + 1}`), field(this.heardKey ? `Chords in ${this.heardKey}` : 'Chords', input), look, err, h('p.dim.small', HELP, ' To write several bars at once put | between them: D-7 | G7 | Cmaj7.'),
+    written && h('label.check', everywhere, h('span', 'Correct the chart itself', h('span.dim.small', { style: 'display:block' }, 'For a mistake in Jazzbook: the bar changes in every part that uses it. Otherwise only this part changes and gets its own chords.'))),
+    h('div.end', h('button', { type: 'button', onclick: () => d.close() }, 'Cancel'), btn)));
+    preview();
+    input.select();
+  }
+  /** Shows typed bars as chord symbols, exactly as typed, not transposed. */
+  showTyped(look, bars) {
+    this.plain ??= new Harmony(null);
+    const one = s => s.hold ? h('span.dim', '/') : h('span.chord', pieces(this.plain.symbol(s.chord ? { chord: s.chord, key: '' } : null, 0)));
+    look.replaceChildren(...bars.slice(0, 16).flatMap((slots, i) => [...(i ? [h('span.dim', '|')] : []), ...slots.map(one)]));
+  }
+
+  /** Lays the parts out above the tracks; span is the length of the picture in seconds. */
+  placeStrip(span) {
+    const { bar, musicStart } = countIn(this.page.song);
+    this.segments.forEach((el, i) => { const b = this.harmony.blocks[i]; el.style.left = `${(musicStart + b.at * bar) / span * 100}%`; el.style.width = `${b.length * bar / span * 100}%`; });
+  }
+
+  editPlan() {
+    const { song, transpose } = this.page, { bar } = countIn(song), parts = this.chart ? this.harmonyOf([]).parts : [], barsOf = id => parts.find(p => p.id === id)?.bars || 8;
+    const chordsOf = (part, bars) => { const x = this.harmonyOf([{ part, bars }]); return typedText(Array.from({ length: Math.ceil(bars) }, (_, i) => x.textAt(i, transpose)).join(' | ')); };
+    const row = (part, note = '') => ({ part, bars: part === OWN ? 4 : barsOf(part), note, memberId: '', text: '' });
+    const open = b => parseBars(b.chords).bars.length ? { ...b, part: OWN, text: typedText(transposeBars(b.chords, chartShift({ key: b.key }, this.songKey) + transpose, this.heardKey)) } : { ...b, text: '' };
+    // A new arrangement starts with the parts of the chart in their order, ready to be changed.
+    const rows = this.plan.length ? this.plan.map(open) : this.chart ? formOf(this.chart).map(id => row(id)) : [row(OWN)];
+    const list = h('div.planrows'), total = h('p.dim.num', { role: 'status' }), err = h('p.error', { role: 'alert' }), btn = h('button.primary', 'Save arrangement');
+    const ideas = ['Intro', 'Intro, comping', 'Head', 'Verse 1', 'Verse 2', 'Chorus', 'Bridge', 'Interlude', 'Trading fours', 'Last chorus', 'Ending', ...S.db.members.flatMap(m => [`${m.name} solo`, ...(instrumentsOf(m).some(i => /voc|voice|sing/i.test(i)) ? [`${m.name} sings`] : [])])];
+    const count = () => {
+      let at = 1;
+      rows.forEach((r, i) => { const n = +r.bars || 0; list.children[i].querySelector('.range').textContent = `${at}–${Math.round((at + n - 1) * 100) / 100}`; at += n; });
+      const rest = this.page.trackEnd - countIn(song).musicStart;
+      total.textContent = `${barsText(at - 1)}, ${clock((at - 1) * bar)} at ${song.bpm} BPM.${rest > bar ? ` The music in the tracks lasts about ${Math.round(rest / bar)} bars.` : ''}`;
+    };
+    const drawRows = focus => {
+      list.replaceChildren(...rows.map((r, i) => {
+        const bars = h('input', { type: 'number', min: 0.5, max: 400, step: 0.5, value: r.bars, required: true, inputMode: 'decimal', 'aria-label': 'Bars', oninput: () => { r.bars = +bars.value; count(); } });
+        const known = !r.part || r.part === OWN || parts.some(p => p.id === r.part);
+        const part = h('select', { 'aria-label': 'Where the chords come from', value: r.part, onchange: () => {
+          const was = r.part;
+          r.part = part.value;
+          if (r.part === OWN) { if (!r.text && parts.some(p => p.id === was)) r.text = chordsOf(was, r.bars); } else if (r.part) r.bars = barsOf(r.part);
+          drawRows();
+          if (r.part === OWN) list.children[i].querySelector('.own input').focus();
+        } }, h('option', { value: OWN }, 'Own chords'), h('option', { value: '' }, 'No chords'), parts.length > 0 && h('optgroup', { label: 'From Jazzbook' }, parts.map(p => h('option', { value: p.id }, `${p.label}, ${barsText(p.bars)}`))), !known && h('option', { value: r.part }, `${r.part} (missing)`));
+        const note = h('input', { value: r.note || '', maxLength: 80, placeholder: 'Sax solo, verse 2…', 'aria-label': 'Note', list: 'ideas', oninput: () => { r.note = note.value; } });
+        const who = h('select', { 'aria-label': 'Who leads', value: r.memberId || '', onchange: () => { r.memberId = who.value; } }, h('option', { value: '' }, 'Everybody'), S.db.members.map(m => h('option', { value: m.id }, m.name)));
+        const wrong = h('span.error'), text = chordInput({ value: r.text, maxLength: 5000, placeholder: 'D-7 | G7 | Cmaj7 | A7', 'aria-label': 'Own chords, bars separated by |', oninput: () => {
+          r.text = text.value;
+          const read = parseBars(r.text);
+          wrong.textContent = read.wrong ? `“${read.wrong}” is not a chord I can read.` : '';
+          if (read.bars.length > r.bars) { r.bars = read.bars.length; bars.value = r.bars; count(); }
+        } });
+        const tool = (label, sign, act, disabled) => h('button.quiet', { type: 'button', 'aria-label': label, title: label, disabled, onclick: act }, sign);
+        return h('div.planrow', h('span.range.num'), part, h('label.row.bars', bars, h('span.dim', 'bars')), note, who, h('span.tools',
+          tool('Move up', '↑', () => { rows.splice(i - 1, 0, ...rows.splice(i, 1)); drawRows(); }, !i), tool('Move down', '↓', () => { rows.splice(i + 1, 0, ...rows.splice(i, 1)); drawRows(); }, i === rows.length - 1),
+          tool('Copy this part', '⧉', () => { rows.splice(i + 1, 0, { ...r }); drawRows(i + 1); }), tool('Remove this part', '×', () => { rows.splice(i, 1); drawRows(); })),
+        r.part === OWN && h('label.own', h('span.dim.small', this.heardKey ? `Chords in ${this.heardKey}, with | between bars` : 'Chords, with | between bars'), text, wrong));
+      }));
+      count();
+      if (focus !== undefined) { const el = list.children[focus]; el.scrollIntoView({ block: 'nearest' }); el.querySelector('select').focus(); }
+    };
+    const insert = (at, r) => { rows.splice(at, 0, r); drawRows(at); };
+    const d = dialog(h('form', { onsubmit: async e => {
+      e.preventDefault();
+      const bad = rows.findIndex(r => r.part === OWN && parseBars(r.text).wrong);
+      err.textContent = bad >= 0 ? `Check the chords of part ${bad + 1}.` : '';
+      if (bad >= 0) return;
+      await busy(btn, 'Saving…', async () => {
+        await this.storePlan(rows.map(r => r.part === OWN ? { ...r, part: '', chords: transposeBars(r.text, -transpose, this.songKey), key: this.songKey } : { ...r, chords: '', key: '' }), 'Arrangement saved');
+        d.close();
+      });
+    } }, h('h2', 'Arrangement'), h('p.dim', this.chart ? 'Put the parts in the order you play them. Take the chords from the Jazzbook chart or write your own. Chords shorter than the part go round again, longer ones are cut.' : 'Put the parts in the order you play them and write their chords. Chords shorter than the part go round again. With a chart from Jazzbook you can choose its parts here.'),
+    h('datalist', { id: 'ideas' }, ideas.map(value => h('option', { value }))), list,
+    h('div.row', h('button', { type: 'button', onclick: () => insert(rows.length, row(parts.length ? 'all' : OWN)) }, 'Add a part'), h('button', { type: 'button', onclick: () => insert(0, row(OWN, 'Intro')) }, 'Add an intro'), total), err,
+    h('div.end', h('button', { type: 'button', onclick: () => d.close() }, 'Cancel'), btn)), { wide: true });
+    drawRows();
+  }
+
+  // ---- the chart from Jazzbook: a store of parts ----
+  /** Everything that depends on the key the listener chose. */
+  paintKey() {
+    this.state = this.lit = null;
+    this.litBlock = undefined;
+    this.buildArrangement();
+    if (!this.chart) { this.chords.replaceChildren(...this.addForm()); return; }
+    const { measures } = this.harmony, { song, fixing } = this.page, meter = meterOf(this.chart), shift = chartShift(this.chart, this.songKey) + this.page.transpose, { key } = this.chart;
+    this.cells = measures.map((m, i) => h('button.bar' + (m.open === '{' ? '.from' : '') + (m.close === '}' ? '.to' : '') + (m.chords.length > 1 ? '.many' : '') + (m.edited ? '.edited' : ''), { title: m.edited ? 'Corrected by the band' : '', onclick: () => fixing ? this.fixBar(i) : this.jump(i) },
+      m.section && h('span.mark', m.section === 'i' ? 'Intro' : m.section === 'v' ? 'Verse' : m.section), m.ending && m.ending !== '0' && h('span.mark.ending', `${m.ending}.`),
+      m.chords.length ? m.chords.map(c => this.symbol({ chord: c.chord, key })) : h('span.dim', m.repeatSym ? '٪' : ''), m.text && h('small.dim', m.text)));
+    const form = h('div.form' + (fixing ? '.fixing' : ''), this.cells.flatMap((cell, i) => i && measures[i].section ? [h('span.break'), cell] : [cell])); // a new section starts a new line, like on paper
+    const about = [this.chart.title, this.chart.composer, keyAt(chartKey(this.chart), shift)].filter(Boolean).join(', ');
+    const warn = meter.beats !== song.beats ? h('p.warn', `These chords are in ${meter.label}, but the song has ${song.beats} beats in a bar. Change that in Details, or the bars will not match.`) : '';
+    const body = [h('div.row', h('span.dim.grow', fixing ? 'Press a bar to correct its chords.' : this.plan.length ? 'Ready parts for the arrangement. Press a bar to play from it.' : 'Press a bar to play from it.'),
+      h('button', { 'aria-pressed': !!fixing, onclick: () => { this.page.fixing = !fixing; this.paintKey(); } }, fixing ? 'Done' : 'Correct chords'), h('button', { onclick: () => this.settings() }, 'Settings')), form];
+    const details = h('details', { open: !this.plan.length || !!this.page.chartOpen, ontoggle: () => { this.page.chartOpen = details.open && this.plan.length > 0; } }, h('summary', h('h2', 'Chart from Jazzbook'), ' ', h('span.dim', about)), h('div.chart', body));
+    this.chords.replaceChildren(warn, details);
+  }
+  addForm() {
+    const input = h('input', { placeholder: `${JAZZBOOK}/#import=…`, autocomplete: 'off', required: true, 'aria-label': 'Jazzbook or iReal Pro link' }), btn = h('button', 'Add chart');
+    return [h('h2', 'Chart from Jazzbook'),
+      h('p.dim', 'Ready chords for the parts of your arrangement. Open the song in ', h('a', { href: JAZZBOOK, target: '_blank', rel: 'noopener' }, 'Jazzbook'), ', choose Copy Share Link in its menu, and paste the link here. Links from iReal Pro work too.'),
+      h('form.row.paste', { onsubmit: async e => { e.preventDefault(); await busy(btn, 'Reading…', async () => this.store(await readChart(input.value))); } }, h('div.grow', input), btn)];
+  }
+  async store(chart, message = chart ? 'Chart saved' : 'Chart removed') {
+    const { song } = this.page;
+    await save('saveChart', { songId: song.id, chart, key: song.key || (chart ? chartKey(chart) : '') });
+    this.page.updated();
+    toast(message);
+  }
+  settings() {
+    const c = this.chart, link = h('input', { autocomplete: 'off', placeholder: 'Leave empty to keep these chords' }), btn = h('button.primary', 'Save');
+    const scale = h('select', { value: String(c.barScale) }, [['1', 'One bar of the song'], ['2', 'Two bars of the song'], ['0.5', 'Half a bar of the song']].map(([value, label]) => h('option', { value }, label)));
+    const used = this.plan.some(b => b.part && !parseBars(b.chords).bars.length);
+    const d = dialog(h('form', { onsubmit: async e => {
+      e.preventDefault();
+      await busy(btn, 'Saving…', async () => { const chart = link.value.trim() ? await readChart(link.value) : c; await this.store({ ...chart, barScale: +scale.value }); d.close(); });
+    } }, h('h2', 'Chart from Jazzbook'), h('p.dim', `${c.title}${c.composer ? `, ${c.composer}` : ''}. Written in ${tidyKey(c.key)}, shown in the key you hear.`),
+    field('One bar of the chart lasts', scale), field('New link from Jazzbook or iReal Pro', link), Object.keys(c.edits || {}).length > 0 && h('p.dim.small', 'A new link replaces the corrected bars too.'),
+    h('div.end', h('button.quiet.danger.left', { type: 'button', onclick: async e => { const b = e.currentTarget; if (await ask('Remove the chart?', used ? 'The parts of the arrangement that take their chords from it will have no chords. Parts with their own chords stay.' : 'The arrangement stays as it is.', 'Remove chart') && await busy(b, 'Removing…', async () => { await this.store(null); return true; })) d.close(); } }, 'Remove chart'),
+      h('button', { type: 'button', onclick: () => d.close() }, 'Cancel'), btn)));
+  }
+  fixBar(i) {
+    const { chart } = this, shift = chartShift(chart, this.songKey) + this.page.transpose, { measures } = this.harmony, shown = transposeKey(chart.key, shift), original = new Harmony({ ...chart, edits: {} }).measures;
+    const input = chordInput({ value: typedText(barText(measures, i, shift, shown)), required: true, maxLength: 80, oninput: () => preview() });
+    const look = h('div.look'), err = h('p.error', { role: 'alert' }), btn = h('button.primary', 'Save bar');
+    const preview = () => {
+      const { bars, wrong } = parseBars(input.value);
+      err.textContent = wrong ? `“${wrong}” is not a chord I can read.` : bars.length > 1 ? 'One bar at a time here.' : '';
+      btn.disabled = !!wrong || bars.length !== 1;
+      this.showTyped(look, bars);
+    };
+    const keep = async (edits, message) => { await this.store({ ...chart, edits }, message); d.close(); };
+    const d = dialog(h('form', { onsubmit: async e => {
+      e.preventDefault();
+      await busy(btn, 'Saving…', async () => {
+        const text = transposeBar(input.value, -shift, chart.key), edits = { ...chart.edits };
+        if (text === barText(original, i, 0, chart.key)) delete edits[i]; else edits[i] = text;
+        await keep(edits, 'Bar saved');
+      });
+    } }, h('h2', `Bar ${i + 1} of the chart`), field(`Chords in ${keyAt(chartKey(chart), shift)}`, input), look, err, h('p.dim.small', HELP), this.plan.length > 0 && h('p.dim.small', 'The bar changes in every part that takes its chords from the chart.'),
+    h('div.end', measures[i].edited && h('button.quiet.left', { type: 'button', onclick: e => busy(e.currentTarget, 'Restoring…', () => { const edits = { ...chart.edits }; delete edits[i]; return keep(edits, 'The original chords are back'); }) }, 'Back to the original'),
+      h('button', { type: 'button', onclick: () => d.close() }, 'Cancel'), btn)));
+    preview();
+    input.select();
+  }
+
+  // ---- playing ----
+  seekBar(at) { const { bar, musicStart } = countIn(this.page.song); this.page.seek(musicStart + at * bar); }
+  jump(measure) {
+    const { bar, musicStart } = countIn(this.page.song), at = this.harmony.whereIs(measure, Math.max(0, (this.page.time - musicStart) / bar));
+    if (at !== null) this.seekBar(at); else toast('The arrangement does not play this bar.');
+  }
+  showBig(on) { this.page.bigOpen = on && !!this.harmony; this.big.hidden = !this.page.bigOpen; this.state = null; }
+  firstChord() { const first = this.harmony?.at(0).now; return first?.chord ? this.symbol(first) : null; }
+
+  /** Called for every frame: t is the song time that is heard now. */
+  update(t, playing) {
+    if (!this.harmony) return;
+    const { bar, musicStart } = countIn(this.page.song), position = (t - musicStart) / bar + 0.002, { now, next, bar: written, block, nextBlock } = this.harmony.at(position);
+    const state = `${now?.at} ${next?.at} ${Math.floor(position)} ${written?.at} ${block?.index} ${playing}`;
+    if (state === this.state) return;
+    this.state = state;
+    const inBlock = block ? Math.floor(position - block.at) : 0, left = block ? Math.ceil(block.at + block.length - position) : 0;
+    const place = position < 0 ? 'Count-in' : block ? `bar ${inBlock + 1} of ${block.length}` : written ? `bar ${Math.floor(position) + 1}` : this.plan.length ? 'After the end' : '';
+    const soon = nextBlock && (position < 0 || left <= 4) ? `${position < 0 ? 'First' : left === 1 ? 'Next bar' : `In ${left} bars`}: ${this.titleOf(nextBlock)}` : '';
+    for (const el of [this.noteEl, this.bigNote]) { el.textContent = block ? this.titleOf(block) : ''; el.hidden = !block; el.style.setProperty('--c', `var(--${block ? this.colorOf(block) : 'white'})`); }
+    for (const el of [this.nowEl, this.bigNow]) el.replaceChildren(now ? this.symbol(now) : h('span.chord.dim', '–'));
+    for (const el of [this.nextEl, this.bigNext]) el.replaceChildren(...(next ? [h('span.arrow', '→ '), this.symbol(next)] : []));
+    this.placeEl.textContent = this.bigPlace.textContent = place;
+    this.soonEl.textContent = this.bigSoon.textContent = soon;
+    this.bigPlay.textContent = playing ? 'Stop' : 'Play';
+    // With an arrangement its own bars light up, otherwise those of the chart.
+    const cell = (block ? this.barCells[block.index]?.[inBlock] : !this.plan.length && written ? this.cells?.[written.measure] : null) || null;
+    if (cell !== this.lit) {
+      const follow = playing && this.lit && cell && onScreen(this.lit) && !onScreen(cell); // keep up with the music while the bars are being watched
+      this.lit?.classList.remove('lit');
+      cell?.classList.add('lit');
+      this.lit = cell;
+      if (follow) cell.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    }
+    if (this.litBlock !== block?.index) { for (const list of [this.rows, this.segments]) list.forEach((el, i) => el.classList.toggle('lit', i === block?.index)); this.litBlock = block?.index; }
+  }
+}

@@ -1,6 +1,6 @@
 import { h, $, toast, busy, dialog, ask, field, copy, shortDate, COLORS } from './ui.js';
 import * as api from './api.js';
-import { S, APP, bandName, member, save } from './store.js';
+import { S, APP, bandName, member, instrumentsOf, save } from './store.js';
 import { MAJOR_KEYS, MINOR_KEYS, keyDistance, parseKey, tidyKey } from './keys.js';
 import { watchForUpdates } from './update.js';
 import { DEFAULT_BARS } from './countin.js';
@@ -203,7 +203,7 @@ function setPage(list) {
 // ---- band ----
 function bandTab() {
   return h('main', h('div.row', h('h1.grow', bandName()), h('button', { onclick: renameBand }, 'Rename band'), h('button', { onclick: () => memberDialog() }, 'Add a person')),
-    h('div.list', S.db.members.map(m => h('div.item', h('button.open', { onclick: () => memberDialog(m) }, h('span.name', m.name)), h('span.who', h('span', { color: m.color }, m.instrument || m.name))))),
+    h('div.list', S.db.members.map(m => h('div.item', h('button.open', { onclick: () => memberDialog(m) }, h('span.name', m.name)), h('span.who', instrumentsOf(m).map(i => h('span', { color: m.color }, i))), h('button', { onclick: () => memberDialog(m) }, 'Edit')))),
     h('div.empty', h('h2', 'Invite link'), h('p', 'Send this link to the band. Anyone who has it can listen, add and delete tracks, so keep it between yourselves.'),
       h('button', { onclick: () => copy(api.inviteLink(api.getConnection())) }, 'Copy invite link')));
 }
@@ -215,13 +215,13 @@ function renameBand() {
   } }, h('h2', 'Rename band'), field('Band name', name), h('p.dim.small', 'The folder on Google Drive gets this name too.'), h('div.end', h('button', { type: 'button', onclick: () => d.close() }, 'Cancel'), btn)));
 }
 function memberDialog(m) {
-  const name = h('input', { value: m?.name || '', required: true, maxLength: 40 }), instrument = h('input', { value: m?.instrument || '', maxLength: 40 }), btn = h('button.primary', 'Save');
+  const name = h('input', { value: m?.name || '', required: true, maxLength: 40 }), instrument = h('input', { value: m?.instrument || '', maxLength: 120, placeholder: 'Keys, Accordion' }), btn = h('button.primary', 'Save');
   const used = S.db.members.map(x => x.color), color = m?.color || COLORS.find(c => !used.includes(c)) || 'white';
   const d = dialog(h('form', { onsubmit: async e => {
     e.preventDefault();
     const picked = new FormData(e.target).get('color');
     if (await busy(btn, 'Saving…', () => save('saveMember', { id: m?.id, name: name.value, instrument: instrument.value, color: picked }))) { d.close(); render(); }
-  } }, h('h2', m ? m.name : 'Add a person'), h('div.two', field('Name', name), field('Instrument', instrument)),
+  } }, h('h2', m ? m.name : 'Add a person'), field('Name', name), field('Instruments', instrument), h('p.dim.small', 'Put commas between several instruments. When a track is added, you choose which one it is.'), h('p.dim.small', 'Color'),
   h('div.swatches', { role: 'radiogroup', 'aria-label': 'Color' }, COLORS.map(c => h('label', { color: c }, h('input', { type: 'radio', name: 'color', value: c, checked: c === color, 'aria-label': c })))),
   h('div.end', h('button', { type: 'button', onclick: () => d.close() }, 'Cancel'), btn)));
 }
