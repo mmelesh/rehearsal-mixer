@@ -118,6 +118,23 @@ function replaceLines(words, b, counts, lines) {
 }
 /** Gives a part other verses and lays them out afresh. */
 export const setVerses = (words, b, counts, verses, sections = [0]) => replaceLines(words, b, counts, spreadVerses(verses, startsOf(counts)[b], counts[b], sections));
+/** Takes one verse out of a part; all other words stay in their bars. */
+export function removeVerse(words, b, counts, verse) {
+  const lines = homeLines(words, b, startsOf(counts)), have = lines.map(textOf), at = have.findIndex((_, i) => verse.lines.every((line, k) => have[i + k] === line));
+  return at < 0 ? words : replaceLines(words, b, counts, lines.filter((_, i) => i < at || i >= at + verse.lines.length));
+}
+/**
+ * Puts one more verse into a part, in the order of the text, and leaves the words that are there in their bars.
+ * The verse takes the free bars between its neighbours. Without any it goes into one bar: { words, crowded: true }.
+ */
+export function addVerse(words, b, counts, verses, i, sections = [0]) {
+  const start = startsOf(counts)[b], lines = homeLines(words, b, startsOf(counts)), have = lines.map(textOf);
+  if (!lines.length) return { words: setVerses(words, b, counts, [verses[i]], sections), crowded: false };
+  const later = found(lines, verses).filter(k => k > i).map(k => have.findIndex((_, at) => verses[k].lines.every((line, n) => have[at + n] === line)));
+  const at = later.length ? Math.min(...later) : lines.length, before = lines[at - 1]?.at(-1).cell, after = lines[at]?.[0].cell;
+  const from = before === undefined ? start : Math.max(start, before + 1), to = after ?? start + counts[b], crowded = to <= from, bar = before ?? after;
+  return { words: replaceLines(words, b, counts, [...lines.slice(0, at), ...(crowded ? spreadLines(verses[i].lines, bar, bar + 1) : spreadLines(verses[i].lines, from, to)), ...lines.slice(at)]), crowded };
+}
 
 /**
  * Finds a part for every verse: first by name (Chorus for every chorus), then in order over the parts that are sung.

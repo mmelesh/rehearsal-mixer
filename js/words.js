@@ -1,7 +1,7 @@
 // Lyrics on the song page: the text, laying its words over the bars of the arrangement, and the line to sing while it plays.
 import { h, toast, busy, dialog, ask, field } from './ui.js';
 import { save } from './store.js';
-import { versesOf, readWords, writeWords, linesOf, moveWord, shiftFrom, setVerses, versesIn, sameVerse, layOut, retext, singing, lineAt } from './lyrics.js';
+import { versesOf, readWords, writeWords, linesOf, moveWord, shiftFrom, setVerses, addVerse, removeVerse, versesIn, sameVerse, layOut, retext, singing, lineAt } from './lyrics.js';
 
 const short = text => text.length > 24 ? `${text.slice(0, 22).trim()}…` : text;
 
@@ -49,8 +49,8 @@ export class LyricsPanel {
       this.section.replaceChildren(h('div.row', h('h2.grow', 'Lyrics'), add), h('p.dim', 'Paste the words of the song or load a text file, and lay them over the bars of the arrangement. They are shown line by line while the song plays.'));
       return;
     }
-    const placed = this.saved.length > 0, details = h('details', { open: !!this.page.lyricsOpen, ontoggle: () => { this.page.lyricsOpen = details.open; } }, h('summary', h('h2', 'Lyrics'), ' ', h('span.dim', `${verses.length} ${verses.length === 1 ? 'verse' : 'verses'}`)),
-      h('div.verses', verses.map(v => h('p', v.title && h('b', v.title), v.lines.join('\n')))));
+    const placed = this.saved.length > 0, spare = this.words.length ? this.unsung().map(i => this.verses[i]) : [], isSpare = v => spare.some(x => sameVerse(x, v)), details = h('details', { open: !!this.page.lyricsOpen, ontoggle: () => { this.page.lyricsOpen = details.open; } }, h('summary', h('h2', 'Lyrics'), ' ', h('span.dim', `${verses.length} ${verses.length === 1 ? 'verse' : 'verses'}`)),
+      h('div.verses', verses.map(v => h('p' + (isSpare(v) ? '.spare' : ''), (v.title || isSpare(v)) && h('b', !isSpare(v) ? v.title : v.title ? `${v.title}, not sung` : 'Not sung'), v.lines.join('\n')))));
     this.section.replaceChildren(h('div.row', h('span.dim.grow', !this.blocks.length ? 'Build the arrangement, then lay the words over its bars.' : placed ? 'The words are laid over the bars of the arrangement.' : 'The words are not in the arrangement yet.'),
       this.blocks.length > 0 && h('button' + (placed ? '' : '.primary'), { onclick: () => this.open() }, placed ? 'Edit lyrics' : 'Lay over the bars'), add), details);
     if (song.lyrics && this.draft) this.section.replaceChildren(details);
@@ -102,6 +102,7 @@ export class LyricsPanel {
   select(i) {
     this.draft.selected = i;
     this.refresh();
+    this.buildSection();
     this.panel.redraw();
     if (i !== null) this.panel.arrangement.querySelector('.word.picked')?.focus({ preventScroll: true });
   }
@@ -141,15 +142,20 @@ export class LyricsPanel {
   /** Under the name of a part while the lyrics are laid out: which verses it has. */
   verseButtons(b) {
     const mine = versesIn(this.words, b, this.counts, this.verses), unique = this.verses.flatMap((v, i) => this.verses.findIndex(x => sameVerse(x, v)) === i ? [i] : []);
-    const set = list => this.change(setVerses(this.words, b, this.counts, list.map(i => this.verses[i]), this.parts[b].sections));
-    return h('div.versepick', h('span.dim.small', 'Verses'), unique.map(i => { const on = mine.includes(i); return h('button', { 'aria-pressed': on, title: this.verses[i].lines.join('\n'), onclick: () => set(on ? mine.filter(x => x !== i) : [...mine, i].sort((a, z) => a - z)) }, this.nameOf(i)); }),
-      mine.length > 0 && h('button.quiet', { onclick: () => set(mine), title: 'Lay the words of this part evenly over its bars again' }, 'Spread evenly'));
+    const spread = () => this.change(setVerses(this.words, b, this.counts, mine.map(i => this.verses[i]), this.parts[b].sections));
+    const add = i => {
+      const { words, crowded } = addVerse(this.words, b, this.counts, this.verses, i, this.parts[b].sections);
+      this.change(words);
+      if (crowded) toast('This part had no free bars, so the verse is in one bar. Drag its words, or press Spread evenly to lay out the whole part again.');
+    };
+    return h('div.versepick', h('span.dim.small', 'Verses'), unique.map(i => { const on = mine.includes(i); return h('button', { 'aria-pressed': on, title: this.verses[i].lines.join('\n'), onclick: () => on ? this.change(removeVerse(this.words, b, this.counts, this.verses[i])) : add(i) }, this.nameOf(i)); }),
+      mine.length > 0 && h('button.quiet', { onclick: spread, title: 'Lay the words of this part evenly over its bars again' }, 'Spread evenly'));
   }
   nameOf(i) { const v = this.verses[i]; return v.title || `${i + 1}. ${short(v.lines[0])}`; }
-  /** Verses that no part sings. */
-  missing() {
+  /** Verses that no part sings, as indexes; of equal verses only the first. That is fine: they wait in the text. */
+  unsung() {
     const used = new Set(this.blocks.flatMap((_, b) => versesIn(this.words, b, this.counts, this.verses)));
-    return this.verses.flatMap((v, i) => this.verses.findIndex(x => sameVerse(x, v)) === i && !used.has(i) ? [this.nameOf(i)] : []);
+    return this.verses.flatMap((v, i) => this.verses.findIndex(x => sameVerse(x, v)) === i && !used.has(i) ? [i] : []);
   }
   /** The words of a bar, for reading or for moving. */
   cellWords(block, n) {

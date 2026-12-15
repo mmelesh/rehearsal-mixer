@@ -91,8 +91,8 @@ export class ChordsPanel {
       this.arrangement.replaceChildren(head, h('p.dim', this.chart ? 'For now the form of the chart below goes round until the song ends. Build the arrangement to put the parts in your own order, add an intro with your own chords, and note who plays what.' : 'Write down the parts of the song in order: how many bars each one lasts, its chords, and who plays what. You see it while the song plays.'));
       return;
     }
-    const missing = layout ? this.lyrics.missing() : [];
-    this.arrangement.replaceChildren(head, missing.length ? h('p.warn', `Not in the arrangement yet: ${missing.join(', ')}. Press a verse under the part where it is sung.`) : '', h('p.dim', layout ? 'Press an empty place in a bar to play from it and hear where the words belong.' : editing ? 'Press a bar to write its chords.' : 'Press a bar to play from it.'), h('div.partlist', this.harmony.blocks.map(b => {
+    const unsung = layout ? this.lyrics.unsung() : [];
+    this.arrangement.replaceChildren(head, h('p.dim', layout ? `Press an empty place in a bar to play from it and hear where the words belong.${unsung.length ? ` Not sung: ${unsung.map(i => this.lyrics.nameOf(i)).join(', ')}. To sing a verse, press it under its part.` : ''}` : editing ? 'Press a bar to write its chords.' : 'Press a bar to play from it.'), h('div.partlist', this.harmony.blocks.map(b => {
       const row = h('button.part', { color: this.colorOf(b), title: 'Play from here', onclick: () => this.seekBar(b.at) }, h('span.num.dim', `${b.at + 1}–${b.at + b.length}`), h('b', this.titleOf(b)),
         h('span.dim', b.missing ? h('span.warn', `Part ${b.part} is not in the chart below`) : [b.note && this.partName(b), barsText(b.length)].filter(Boolean).join(', ')), b.memberId && h('span.chip', { color: this.colorOf(b) }, member(b.memberId).name));
       this.lastBar = '';
