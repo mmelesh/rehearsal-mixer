@@ -1,7 +1,7 @@
 // Lyrics on the song page: the text, laying its words over the bars of the arrangement, and the line to sing while it plays.
 import { h, toast, busy, dialog, ask, field } from './ui.js';
 import { save } from './store.js';
-import { versesOf, readWords, writeWords, linesOf, moveWord, shiftFrom, setVerses, addVerse, removeVerse, takeOut, versesIn, unsungIn, layOut, retext, singing, lineAt } from './lyrics.js';
+import { versesOf, readWords, writeWords, linesOf, moveWord, shiftFrom, takeOut, place, textWords, usedIn, layOut, retext, singing, lineAt } from './lyrics.js';
 
 const short = text => text.length > 24 ? `${text.slice(0, 22).trim()}…` : text;
 
@@ -49,7 +49,7 @@ export class LyricsPanel {
       this.section.replaceChildren(h('div.row', h('h2.grow', 'Lyrics'), add), h('p.dim', 'Paste the words of the song or load a text file, and lay them over the bars of the arrangement. They are shown line by line while the song plays.'));
       return;
     }
-    const placed = this.saved.length > 0, spare = this.words.length ? this.unsung() : [], details = h('details', { open: !!this.page.lyricsOpen, ontoggle: () => { this.page.lyricsOpen = details.open; } }, h('summary', h('h2', 'Lyrics'), ' ', h('span.dim', `${verses.length} ${verses.length === 1 ? 'verse' : 'verses'}`)),
+    const placed = this.saved.length > 0, spare = this.unsung(), details = h('details', { open: !!this.page.lyricsOpen, ontoggle: () => { this.page.lyricsOpen = details.open; } }, h('summary', h('h2', 'Lyrics'), ' ', h('span.dim', `${verses.length} ${verses.length === 1 ? 'verse' : 'verses'}`)),
       h('div.verses', verses.map((v, i) => h('p' + (spare.includes(i) ? '.spare' : ''), (v.title || spare.includes(i)) && h('b', !spare.includes(i) ? v.title : v.title ? `${v.title}, not sung` : 'Not sung'), v.lines.join('\n')))));
     this.section.replaceChildren(h('div.row', h('span.dim.grow', !this.blocks.length ? 'Build the arrangement, then lay the words over its bars.' : placed ? 'The words are laid over the bars of the arrangement.' : 'The words are not in the arrangement yet.'),
       this.blocks.length > 0 && h('button' + (placed ? '' : '.primary'), { onclick: () => this.open() }, placed ? 'Edit lyrics' : 'Lay over the bars'), add), details);
@@ -82,7 +82,7 @@ export class LyricsPanel {
   }
 
   // ---- laying the words over the bars ----
-  newDraft(words = null) { return { counts: this.counts, words, undo: [], selected: null }; }
+  newDraft(words = null) { return { counts: this.counts, words, undo: [], selected: null, adding: null }; }
   open() {
     // The draft starts from what is saved; only a song without any placed words starts from an even spread.
     this.page.layout = this.newDraft(this.saved.length ? this.saved : layOut(this.verses, this.parts, this.counts));
@@ -96,11 +96,13 @@ export class LyricsPanel {
   get changed() { return !!this.draft && (this.draft.fresh || this.draft.undo.length > 0); }
   change(words, selected = null) {
     this.draft.undo.push(this.words);
+    this.draft.adding = null;
     this.draft.words = words;
     this.select(selected);
   }
   select(i) {
     this.draft.selected = i;
+    if (i !== null) this.draft.adding = null;
     this.refresh();
     this.buildSection();
     this.panel.redraw();
@@ -133,33 +135,82 @@ export class LyricsPanel {
   buildTools() {
     const { draft } = this;
     this.tools.hidden = !draft;
+    this.panel.arrangement.classList.toggle('choosing', !!draft?.adding?.want);
     if (!draft) return;
+    const { adding } = draft;
+    if (adding?.want) {
+      const stop = () => { if (adding.want === 'end') adding.want = null; else draft.adding = null; this.buildTools(); };
+      this.tools.replaceChildren(h('div.inner', h('b.asking', adding.want === 'start' ? `Press the bar where “${adding.label}” starts.` : 'Press the bar where it ends.'), h('span.grow', ''), h('button', { onclick: stop }, 'Not now')));
+      return;
+    }
     const i = draft.selected, word = i === null ? null : this.words[i], last = this.counts.reduce((a, n) => a + n, 0) - 1;
     const tool = (label, sign, act, disabled) => h('button', { 'aria-label': label, title: label, disabled, onclick: act }, sign);
     const one = by => () => this.change(moveWord(this.words, i, word.cell + by), i), rest = by => () => this.change(shiftFrom(this.words, i, by, this.counts), i);
     this.tools.replaceChildren(h('div.inner',
       word ? h('div.row', h('b', short(word.text)), h('div.seg', tool('This word one bar earlier', '←', one(-1), word.cell <= 0), tool('This word one bar later', '→', one(1), word.cell >= last)),
         h('span.dim', 'from here on'), h('div.seg', tool('This word and the rest of the part one bar earlier', '←', rest(-1)), tool('This word and the rest of the part one bar later', '→', rest(1))), h('button', { title: 'Take this word and the rest of the part off the bars', onclick: () => this.out(takeOut(this.words, i, this.counts)) }, 'Take out'))
-        : h('span.dim', 'Drag a word to its bar, or out of the bars to remove it with the rest of that bar. Or press the word, then the bar.'),
-      h('span.grow', ''), h('button', { disabled: !draft.undo.length, onclick: () => { draft.words = draft.undo.pop(); this.select(null); } }, 'Undo'),
+        : adding ? h('div.row', h('span', `“${adding.label}” takes bars ${this.barNo(adding.start)} to ${this.barNo(adding.last)}.`), h('button', { onclick: () => { adding.want = 'end'; this.buildTools(); } }, 'Choose its last bar'))
+        : '',
+      h('span.grow', ''), h('button', { onclick: () => this.pickText() }, 'Add lyrics to a part'), h('button', { disabled: !draft.undo.length, onclick: () => { draft.adding = null; draft.words = draft.undo.pop(); this.select(null); } }, 'Undo'),
       h('button', { onclick: async () => { if (draft.undo.length < 3 || await ask('Throw the changes away?', 'The words go back to where they were.', 'Throw away')) this.close(); } }, 'Cancel'),
       h('button.primary', { onclick: e => this.keep(e.currentTarget) }, 'Save lyrics')));
   }
-  /** Under the name of a part while the lyrics are laid out: which verses it has. */
-  verseButtons(b) {
-    const mine = versesIn(this.words, this.counts, this.verses)[b];
-    const spread = () => this.change(setVerses(this.words, b, this.counts, mine.map(i => this.verses[i]), this.parts[b].sections));
-    const add = i => {
-      const { words, crowded } = addVerse(this.words, b, this.counts, this.verses, i, this.parts[b].sections);
-      this.change(words);
-      if (crowded) toast('This part had no free bars, so the verse is in one bar. Drag its words, or press Spread evenly to lay out the whole part again.');
-    };
-    return h('div.versepick', h('span.dim.small', 'Verses'), this.verses.map((_, i) => { const on = mine.includes(i); return h('button', { 'aria-pressed': on, title: this.verses[i].lines.join('\n'), onclick: () => on ? this.change(removeVerse(this.words, b, this.counts, this.verses, i)) : add(i) }, this.nameOf(i)); }),
-      mine.length > 0 && h('button.quiet', { onclick: spread, title: 'Lay the words of this part evenly over its bars again' }, 'Spread evenly'));
+  /** The number of a bar in the song. */
+  barNo(cell) { let b = this.starts.length - 1; while (b > 0 && this.starts[b] > cell) b--; return Math.floor(this.blocks[b].at) + cell - this.starts[b] + 1; }
+  /** Verses without a single word in the bars, as indexes; none while nothing is laid out. */
+  unsung() {
+    if (!this.words.length) return [];
+    const used = usedIn(this.words, this.verses), sung = new Set(textWords(this.verses).filter((_, i) => used.has(i)).map(w => w.verse));
+    return [...this.verses.keys()].filter(i => !sung.has(i));
   }
-  nameOf(i) { const v = this.verses[i]; return v.title || `${i + 1}. ${short(v.lines[0])}`; }
-  /** Verses that no part sings, as indexes. That is fine: they wait in the text. */
-  unsung() { return unsungIn(this.words, this.counts, this.verses); }
+  /** The whole text in a window: the first and the last word of a piece are chosen there, and then, on the page, the bar where it starts. */
+  pickText() {
+    const text = textWords(this.verses), used = usedIn(this.words, this.verses), free = text.findIndex((_, i) => !used.has(i));
+    let a = free, z = free, half = false, origin = null; // what is not in the bars yet is offered first
+    while (z >= 0 && z + 1 < text.length && !used.has(z + 1)) z++;
+    const status = h('p.grow', { role: 'status' }), go = h('button.primary', 'Choose the bar');
+    const words = text.map((w, i) => h('button.pickword' + (used.has(i) ? '.used' : ''), { type: 'button',
+      onclick: () => { if (half) { [a, z] = [Math.min(a, i), Math.max(a, i)]; half = false; } else { a = z = i; half = true; } paint(); },
+      onpointerdown: e => { origin = e.pointerType === 'mouse' ? i : null; },
+      onpointerenter: e => { if (origin === null || !(e.buttons & 1) || (i === origin && a === z)) return; [a, z] = [Math.min(origin, i), Math.max(origin, i)]; half = false; paint(); } }, w.text));
+    const paint = () => {
+      words.forEach((el, i) => { const on = a >= 0 && i >= a && i <= z; el.classList.toggle('on', on); el.setAttribute('aria-pressed', on); });
+      status.textContent = a < 0 ? 'Nothing chosen yet.' : half ? 'Now press the last word.' : `${z - a + 1} ${z === a ? 'word' : 'words'} chosen.`;
+      go.disabled = a < 0;
+    };
+    const d = dialog(h('form', { onsubmit: e => {
+      e.preventDefault();
+      const lines = [];
+      text.slice(a, z + 1).forEach((w, k, all) => { if (!k || all[k - 1].line !== w.line) lines.push(w.text); else lines[lines.length - 1] += ` ${w.text}`; });
+      this.draft.adding = { lines, label: short(lines[0]), want: 'start' };
+      d.close();
+      this.draft.selected = null;
+      this.refresh();
+      this.panel.redraw();
+    } }, h('h2', 'Add lyrics to a part'), h('p.dim', 'Press the first word and then the last one, or drag over them with the mouse. Pale words are in the bars already; they can be added once more.'),
+    h('div.picktext', { onpointerup: () => { origin = null; }, onpointerleave: () => { origin = null; } }, this.verses.map((v, n) => h('div', v.title && h('b', v.title), [...new Set(text.filter(w => w.verse === n).map(w => w.line))].map(line => h('div', words.filter((_, i) => text[i].line === line)))))),
+    h('div.end', status, h('button', { type: 'button', onclick: () => d.close() }, 'Cancel'), go)), { wide: true });
+    paint();
+    const box = d.querySelector('.picktext'); // only the text scrolls, not the page behind it
+    if (a > 0) box.scrollTop += words[a].getBoundingClientRect().top - box.getBoundingClientRect().top - 60;
+  }
+  /** A bar was pressed for the chosen piece of text: its first bar, or later its last one. */
+  put(cell) {
+    const { adding } = this.draft;
+    if (adding.want === 'end') {
+      if (cell < adding.start || cell > adding.limit) { toast(`Press one of the bars ${this.barNo(adding.start)} to ${this.barNo(adding.limit)}.`, true); return; }
+      const { words, last } = place(adding.before, adding.lines, adding.start, this.counts, cell);
+      this.draft.words = words;
+      Object.assign(adding, { last, want: null });
+      this.select(null);
+      return;
+    }
+    const before = this.words, { words, last } = place(before, adding.lines, cell, this.counts);
+    this.change(words);
+    this.draft.adding = { ...adding, before, start: cell, last, limit: last, want: null };
+    this.buildTools();
+    if (last === cell && words.length - before.length > 6) toast('There is no free bar after this one, so all the words are in it. Undo takes them back.');
+  }
   /** The words of a bar, for reading or for moving. */
   cellWords(block, n) {
     const list = this.inBar(block, n), starts = ([w, i]) => i === 0 || this.words[i - 1].line !== w.line;
@@ -167,13 +218,14 @@ export class LyricsPanel {
     return h('span.words', list.map(x => {
       const [w, i] = x, picked = this.draft.selected === i;
       return h('button.word' + (starts(x) ? '.first' : '') + (picked ? '.picked' : ''), { 'aria-pressed': picked, 'aria-label': `${w.text}, bar ${n + 1}`, onpointerdown: e => this.grab(e, i),
-        onclick: e => { e.stopPropagation(); if (!this.dropped) this.select(picked ? null : i); },
+        onclick: e => { e.stopPropagation(); if (this.draft.adding?.want) this.put(w.cell); else if (!this.dropped) this.select(picked ? null : i); },
         onkeydown: e => { const by = { ArrowLeft: -1, ArrowRight: 1 }[e.key], cell = w.cell + by; if (!by) return; e.preventDefault(); if (cell >= 0 && cell <= this.counts.reduce((a, c) => a + c, 0) - 1) this.change(moveWord(this.words, i, cell), i); } }, w.text);
     }));
   }
   /** A bar was pressed while the words are laid out: the chosen word goes there. Returns false when no word is chosen. */
   press(block, n) {
     if (this.dropped) return true;
+    if (this.draft.adding?.want) { this.put(this.starts[block] + n); return true; }
     const i = this.draft.selected;
     if (i === null) return false;
     this.change(moveWord(this.words, i, this.starts[block] + n));
@@ -184,7 +236,7 @@ export class LyricsPanel {
    * A word dropped well outside the bars leaves them, together with the words after it in its bar. Just beside a bar nothing happens.
    */
   grab(e, i) {
-    if (e.button || (e.pointerType !== 'mouse' && this.draft.selected !== i)) return;
+    if (this.draft.adding?.want || e.button || (e.pointerType !== 'mouse' && this.draft.selected !== i)) return;
     // The window is watched, not the word: a quick mouse leaves the word before it has begun to move.
     const el = e.currentTarget, from = { x: e.clientX, y: e.clientY };
     const row = [...el.parentNode.children], leaving = row.slice(row.indexOf(el));

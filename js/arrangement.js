@@ -91,15 +91,14 @@ export class ChordsPanel {
       this.arrangement.replaceChildren(head, h('p.dim', this.chart ? 'For now the form of the chart below goes round until the song ends. Build the arrangement to put the parts in your own order, add an intro with your own chords, and note who plays what.' : 'Write down the parts of the song in order: how many bars each one lasts, its chords, and who plays what. You see it while the song plays.'));
       return;
     }
-    const unsung = layout ? this.lyrics.unsung() : [];
-    this.arrangement.replaceChildren(head, h('p.dim', layout ? `Press an empty place in a bar to play from it and hear where the words belong.${unsung.length ? ` Not sung (to sing a verse, press it under its part): ${unsung.map(i => this.lyrics.nameOf(i)).join(', ')}` : ''}` : editing ? 'Press a bar to write its chords.' : 'Press a bar to play from it.'), h('div.partlist', this.harmony.blocks.map(b => {
+    this.arrangement.replaceChildren(head, h('p.dim', layout ? 'Drag a word to its bar, or out of the bars to remove it with the rest of that bar. Or press the word and then the bar. Press an empty place in a bar to play from it.' : editing ? 'Press a bar to write its chords.' : 'Press a bar to play from it.'), h('div.partlist', this.harmony.blocks.map(b => {
       const row = h('button.part', { color: this.colorOf(b), title: 'Play from here', onclick: () => this.seekBar(b.at) }, h('span.num.dim', `${b.at + 1}–${b.at + b.length}`), h('b', this.titleOf(b)),
         h('span.dim', b.missing ? h('span.warn', `Part ${b.part} is not in the chart below`) : [b.note && this.partName(b), barsText(b.length)].filter(Boolean).join(', ')), b.memberId && h('span.chip', { color: this.colorOf(b) }, member(b.memberId).name));
       this.lastBar = '';
       const cells = Array.from({ length: Math.ceil(b.length) }, (_, n) => this.barCell(b, n));
       this.rows.push(row);
       this.barCells.push(cells);
-      return h('div.block', { color: this.colorOf(b) }, row, layout && this.lyrics.verseButtons(b.index), cells.some(c => c.filled) || editing || layout ? h('div.form' + (editing || layout ? '.fixing' : ''), cells) : '');
+      return h('div.block', { color: this.colorOf(b) }, row, cells.some(c => c.filled) || editing || layout ? h('div.form' + (editing || layout ? '.fixing' : ''), cells) : '');
     })));
   }
   barCell(b, n) {

@@ -124,12 +124,22 @@ function sung(words, counts, verses) {
     return list;
   });
 }
-/** Which verses every part has, as indexes. */
-export const versesIn = (words, counts, verses) => sung(words, counts, verses).map(list => [...new Set(list.map(x => x.verse).filter(i => i !== null))].sort((a, b) => a - b));
-/** Verses that are nowhere in the arrangement, not even in pieces. */
-export function unsungIn(words, counts, verses) {
-  const all = sung(words, counts, verses).flat(), used = new Set(all.map(x => x.verse)), loose = all.filter(x => x.verse === null).map(x => textOf(x.lines[0]));
-  return [...verses.keys()].filter(i => !used.has(i) && !loose.some(t => verses[i].lines.some(line => `${line} `.startsWith(`${t} `))));
+/** The words of the text one after another: [{ text, line, verse }]. */
+export const textWords = verses => { let line = -1; return verses.flatMap((v, verse) => v.lines.flatMap(l => { line++; return l.split(' ').map(text => ({ text, line, verse })); })); };
+const holds = (list, piece, at) => piece.every((t, k) => list[at + k] === t);
+/** Which words of the text are in the bars, as a set of indexes into textWords. Repeated words are told apart by their order. */
+export function usedIn(words, verses) {
+  const text = textWords(verses), used = new Set(), list = text.map(w => w.text);
+  let last = -1;
+  for (const line of linesOf(words)) {
+    const piece = line.map(w => w.text), end = piece.length - 1;
+    const fits = text.flatMap((w, at) => text[at + end]?.line === w.line && holds(list, piece, at) ? [at] : []), rank = at => (used.has(at) ? 2 : 0) + (at > last ? 0 : 1);
+    if (!fits.length) continue;
+    const at = fits.reduce((x, y) => rank(y) < rank(x) ? y : x);
+    piece.forEach((_, k) => used.add(at + k));
+    last = at + end;
+  }
+  return used;
 }
 function replaceLines(words, b, counts, lines) {
   const starts = startsOf(counts), all = linesOf(words);
@@ -137,11 +147,6 @@ function replaceLines(words, b, counts, lines) {
 }
 /** Gives a part other verses and lays them out afresh. */
 export const setVerses = (words, b, counts, verses, sections = [0]) => replaceLines(words, b, counts, spreadVerses(verses, startsOf(counts)[b], counts[b], sections));
-/** Takes one verse out of a part; all other words stay in their bars. Of several equal ones the last goes. */
-export function removeVerse(words, b, counts, verses, i) {
-  const list = sung(words, counts, verses)[b], at = list.findLastIndex(x => x.verse === i);
-  return at < 0 ? words : replaceLines(words, b, counts, list.filter((_, k) => k !== at).flatMap(x => x.lines));
-}
 /** Takes a word off the bars with everything after it in the same part, or only in the same bar. */
 export function takeOut(words, i, counts, onlyBar = false) {
   if (onlyBar) return words.filter((w, k) => k < i || w.cell !== words[i].cell);
@@ -149,15 +154,15 @@ export function takeOut(words, i, counts, onlyBar = false) {
   return words.filter((w, k) => k < i || blockOf(starts, w.cell) !== b);
 }
 /**
- * Puts one more verse into a part, in the order of the text, and leaves the words that are there in their bars.
- * The verse takes the free bars between its neighbours. Without any it goes into one bar: { words, crowded: true }.
+ * Puts lines of text into the bars from `cell` on, spread evenly up to `end`, the next bar that has words or the end of the part,
+ * whichever comes first. The words that are there stay in their bars. Returns the new chain and the last bar that was free.
  */
-export function addVerse(words, b, counts, verses, i, sections = [0]) {
-  const start = startsOf(counts)[b], list = sung(words, counts, verses)[b], lines = list.flatMap(x => x.lines);
-  if (!lines.length) return { words: setVerses(words, b, counts, [verses[i]], sections), crowded: false };
-  const later = list.findIndex(x => x.verse !== null && x.verse > i), at = later < 0 ? lines.length : list.slice(0, later).flatMap(x => x.lines).length, before = lines[at - 1]?.at(-1).cell, after = lines[at]?.[0].cell;
-  const from = before === undefined ? start : Math.max(start, before + 1), to = after ?? start + counts[b], crowded = to <= from, bar = before ?? after;
-  return { words: replaceLines(words, b, counts, [...lines.slice(0, at), ...(crowded ? spreadLines(verses[i].lines, bar, bar + 1) : spreadLines(verses[i].lines, from, to)), ...lines.slice(at)]), crowded };
+export function place(words, lines, cell, counts, end = Infinity) {
+  const starts = startsOf(counts), b = blockOf(starts, cell), stop = starts[b] + counts[b], next = words.findIndex(w => w.cell > cell);
+  let at = next < 0 ? words.length : next, to = Math.max(cell + 1, Math.min(stop, end + 1, words[at]?.cell ?? stop));
+  // A pickup to the next part stays with its line: the new words go before it and share its bar.
+  if (words[at]?.cell >= stop) while (at > 0 && words[at - 1].line === words[next].line && words[at - 1].cell === cell) { at--; to = cell + 1; }
+  return { words: chain([...linesOf(words.slice(0, at)), ...spreadLines(lines, cell, to), ...linesOf(words.slice(at))]), last: to - 1 };
 }
 
 /**
@@ -205,14 +210,22 @@ function matchLines(before, after) {
 /** The text was corrected: words that stayed keep their bars, new ones join their neighbours, deleted lines go. */
 export function retext(words, counts, before, after) {
   const flat = verses => verses.flatMap((v, verse) => v.lines.map(text => ({ text, verse }))), old = flat(before), next = flat(after), now = matchLines(old.map(l => l.text), next.map(l => l.text)), taken = new Set(now);
+  // A line, or a piece of one, that does not belong to a whole verse: the same stretch of the corrected line.
+  const stretch = piece => {
+    const texts = piece.map(w => w.text), where = old.flatMap((l, i) => { const list = l.text.split(' '), from = list.findIndex((_, at) => holds(list, texts, at)); return from < 0 ? [] : [{ i, from }]; }), found = where.find(x => now[x.i] >= 0);
+    if (!where.length) return [piece]; // nothing in the text to compare it with
+    if (!found) return [];
+    const list = next[now[found.i]].text.split(' '), pairs = common(old[found.i].text.split(' '), list), to = found.from + texts.length, inside = pairs.filter(([i]) => i >= found.from && i < to).map(x => x[1]);
+    const left = pairs.filter(([i]) => i < found.from).at(-1), right = pairs.find(([i]) => i >= to);
+    const a = left ? left[1] + 1 : found.from ? inside[0] : 0, z = right ? right[1] : to < old[found.i].text.split(' ').length ? inside.at(-1) + 1 : list.length;
+    return a < z ? [list.slice(a, z).map(text => ({ text, cell: -1 }))] : [];
+  };
   const firstOf = verse => old.findIndex(l => l.verse === verse);
   return sung(words, counts, before).reduce((all, list, b) => list.length ? replaceLines(all, b, counts, list.flatMap(({ verse, lines }) => {
-    const at = verse === null ? old.findIndex(l => l.text === textOf(lines[0])) : firstOf(verse);
-    if (at < 0) return lines; // a piece of a line: nothing in the text to compare it with
-    const kept = lines.map((_, k) => now[at + k]).filter(k => k >= 0), verses = new Set(kept.map(k => next[k].verse));
+    const at = verse === null ? -1 : firstOf(verse), kept = verse === null ? [] : lines.map((_, k) => now[at + k]).filter(k => k >= 0), verses = new Set(kept.map(k => next[k].verse));
     if (!kept.length && verse !== null && before.length === after.length) verses.add(verse); // written anew from the first word to the last
-    const want = verse === null ? kept : [...next.keys()].filter(k => kept.includes(k) || (verses.has(next[k].verse) && !taken.has(k)));
-    const from = lines.flat(), to = want.map(k => next[k].text.split(' ').map(text => ({ text, cell: -1 }))), chained = to.flat();
+    const want = [...next.keys()].filter(k => kept.includes(k) || (verses.has(next[k].verse) && !taken.has(k)));
+    const from = lines.flat(), to = verse === null ? stretch(lines[0]) : want.map(k => next[k].text.split(' ').map(text => ({ text, cell: -1 }))), chained = to.flat();
     for (const [i, k] of common(from.map(w => w.text), chained.map(w => w.text))) chained[k].cell = from[i].cell;
     let last = chained.find(w => w.cell >= 0)?.cell ?? from[0].cell;
     for (const w of chained) if (w.cell < 0) w.cell = last; else last = w.cell;
