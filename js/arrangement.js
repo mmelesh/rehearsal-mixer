@@ -92,7 +92,7 @@ export class ChordsPanel {
       return;
     }
     const unsung = layout ? this.lyrics.unsung() : [];
-    this.arrangement.replaceChildren(head, h('p.dim', layout ? `Press an empty place in a bar to play from it and hear where the words belong.${unsung.length ? ` Not sung: ${unsung.map(i => this.lyrics.nameOf(i)).join(', ')}. To sing a verse, press it under its part.` : ''}` : editing ? 'Press a bar to write its chords.' : 'Press a bar to play from it.'), h('div.partlist', this.harmony.blocks.map(b => {
+    this.arrangement.replaceChildren(head, h('p.dim', layout ? `Press an empty place in a bar to play from it and hear where the words belong.${unsung.length ? ` Not sung (to sing a verse, press it under its part): ${unsung.map(i => this.lyrics.nameOf(i)).join(', ')}` : ''}` : editing ? 'Press a bar to write its chords.' : 'Press a bar to play from it.'), h('div.partlist', this.harmony.blocks.map(b => {
       const row = h('button.part', { color: this.colorOf(b), title: 'Play from here', onclick: () => this.seekBar(b.at) }, h('span.num.dim', `${b.at + 1}–${b.at + b.length}`), h('b', this.titleOf(b)),
         h('span.dim', b.missing ? h('span.warn', `Part ${b.part} is not in the chart below`) : [b.note && this.partName(b), barsText(b.length)].filter(Boolean).join(', ')), b.memberId && h('span.chip', { color: this.colorOf(b) }, member(b.memberId).name));
       this.lastBar = '';
