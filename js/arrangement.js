@@ -5,6 +5,7 @@ import { S, save, member, instrumentsOf } from './store.js';
 import { keyAt, tidyKey } from './keys.js';
 import { countIn } from './countin.js';
 import { Harmony, readChart, chartShift, chartKey, meterOf, barsText, barText, parseBars, transposeBar, transposeBars, typedText, formOf } from './harmony.js';
+import { LyricsPanel } from './words.js';
 import { transposeKey } from '../vendor/jazzbook/chords.js';
 
 const JAZZBOOK = 'https://jazzbook.app';
@@ -26,8 +27,9 @@ export class ChordsPanel {
     this.strip = h('div.ch.ruler.parts', { hidden: !this.plan.length }, h('span.dim.small', 'Arrangement'), this.stripWave = h('div.wave'), h('span', ''));
     this.arrangement = h('section.chart');
     this.chords = h('section.chart');
-    this.section = h('div', this.arrangement, this.chords);
     this.big = h('div.cue.bigchords', { hidden: true });
+    this.lyrics = new LyricsPanel(this);
+    this.section = h('div', this.arrangement, this.lyrics.section, this.chords, this.lyrics.tools);
     if (this.harmony) this.buildLine();
     this.segments = this.plan.length ? this.harmony.blocks.map(b => h('button', { color: this.colorOf(b), title: `${this.titleOf(b)}, ${barsText(b.length)}`, onclick: () => this.seekBar(b.at) }, h('span', this.titleOf(b)))) : [];
     this.stripWave.replaceChildren(this.stripTrack = h('div.track', this.segments));
@@ -51,7 +53,7 @@ export class ChordsPanel {
   titleOf(block) { return block.note || this.partName(block).replace(/^./, c => c.toUpperCase()); }
   /** Saves the arrangement; a block stores only what belongs to it. */
   async storePlan(plan, message) {
-    await save('savePlan', { songId: this.page.song.id, plan: plan.map(({ part, bars, note, memberId, chords, key }) => ({ part, bars, note, memberId, chords: chords || '', key: chords ? key || '' : '' })) });
+    await save('savePlan', { songId: this.page.song.id, plan: plan.map(({ part, bars, note, memberId, lyrics, chords, key }) => ({ part, bars, note, memberId, lyrics: lyrics || '', chords: chords || '', key: chords ? key || '' : '' })) });
     this.page.updated();
     toast(message);
   }
@@ -70,42 +72,53 @@ export class ChordsPanel {
     this.bigNext = h('div.next');
     this.bigSoon = h('div.soon');
     this.bigPlay = h('button', { onclick: () => this.page.toggle() });
-    this.big.replaceChildren(this.bigNote, this.bigPlace, this.bigNow, this.bigNext, this.bigSoon, h('div.row', this.bigPlay, h('button', { onclick: () => this.showBig(false) }, 'Close')));
+    this.big.replaceChildren(this.bigNote, this.bigPlace, this.bigNow, this.bigNext, this.lyrics.big, this.bigSoon, h('div.row', this.bigPlay, h('button', { onclick: () => this.showBig(false) }, 'Close')));
     const hasChords = !!this.chart || this.harmony.events.length > 0;
     for (const el of [this.nowEl, this.bigNow, this.bigNext]) el.hidden = !hasChords;
   }
 
   // ---- arrangement: every bar the band plays ----
   buildArrangement() {
-    const { song, editing } = this.page, { bar } = countIn(song);
+    const { song, editing, layout } = this.page, { bar } = countIn(song);
+    this.lit = this.litBlock = this.state = null;
     this.rows = [];
     this.barCells = []; // [block][bar]
     const head = h('div.row', h('h2', 'Arrangement'), h('span.dim.grow.num', this.plan.length ? [`${barsText(this.planBars)}, ${clock(this.planBars * bar)}`, this.heardKey].filter(Boolean).join(', ') : ''),
-      this.plan.length > 0 && h('button', { 'aria-pressed': !!editing, onclick: () => { this.page.editing = !editing; this.paintKey(); } }, editing ? 'Done' : 'Edit chords'),
-      h('button' + (this.plan.length ? '' : '.primary'), { onclick: () => this.editPlan() }, this.plan.length ? 'Edit parts' : 'Build the arrangement'));
+      !layout && this.plan.length > 0 && h('button', { 'aria-pressed': !!editing, onclick: () => { this.page.editing = !editing; this.paintKey(); } }, editing ? 'Done' : 'Edit chords'),
+      !layout && !editing && this.plan.length > 0 && this.lyrics.verses.length > 0 && h('button', { onclick: () => this.lyrics.open() }, 'Edit lyrics'),
+      !layout && h('button' + (this.plan.length ? '' : '.primary'), { onclick: () => this.editPlan() }, this.plan.length ? 'Edit parts' : 'Build the arrangement'));
     if (!this.plan.length) {
       this.arrangement.replaceChildren(head, h('p.dim', this.chart ? 'For now the form of the chart below goes round until the song ends. Build the arrangement to put the parts in your own order, add an intro with your own chords, and note who plays what.' : 'Write down the parts of the song in order: how many bars each one lasts, its chords, and who plays what. You see it while the song plays.'));
       return;
     }
-    this.arrangement.replaceChildren(head, h('p.dim', editing ? 'Press a bar to write its chords.' : 'Press a bar to play from it.'), h('div.partlist', this.harmony.blocks.map(b => {
+    const missing = layout ? this.lyrics.missing() : [];
+    this.arrangement.replaceChildren(head, missing.length ? h('p.warn', `Not in the arrangement yet: ${missing.join(', ')}. Press a verse under the part where it is sung.`) : '', h('p.dim', layout ? 'Press an empty place in a bar to play from it and hear where the words belong.' : editing ? 'Press a bar to write its chords.' : 'Press a bar to play from it.'), h('div.partlist', this.harmony.blocks.map(b => {
       const row = h('button.part', { color: this.colorOf(b), title: 'Play from here', onclick: () => this.seekBar(b.at) }, h('span.num.dim', `${b.at + 1}–${b.at + b.length}`), h('b', this.titleOf(b)),
         h('span.dim', b.missing ? h('span.warn', `Part ${b.part} is not in the chart below`) : [b.note && this.partName(b), barsText(b.length)].filter(Boolean).join(', ')), b.memberId && h('span.chip', { color: this.colorOf(b) }, member(b.memberId).name));
       this.lastBar = '';
       const cells = Array.from({ length: Math.ceil(b.length) }, (_, n) => this.barCell(b, n));
       this.rows.push(row);
       this.barCells.push(cells);
-      return h('div.block', { color: this.colorOf(b) }, row, cells.some(c => c.filled) || editing ? h('div.form' + (editing ? '.fixing' : ''), cells) : '');
+      return h('div.block', { color: this.colorOf(b) }, row, layout && this.lyrics.verseButtons(b.index), cells.some(c => c.filled) || editing || layout ? h('div.form' + (editing || layout ? '.fixing' : ''), cells) : '');
     })));
   }
   barCell(b, n) {
-    const { editing } = this.page, slots = this.harmony.slotsAt(b.at + n), any = slots.some(x => x.chord), chords = slots.filter(x => !x.hold), text = this.harmony.textAt(b.at + n);
+    const { editing, layout } = this.page, slots = this.harmony.slotsAt(b.at + n), any = slots.some(x => x.chord), chords = slots.filter(x => !x.hold), text = this.harmony.textAt(b.at + n);
     const same = n % 4 && any && chords.length === 1 && text === this.lastBar; // a repeat sign, but never at the start of a line
     this.lastBar = text;
-    const cell = h('button.bar' + (any && chords.length > 1 ? '.many' : ''), { 'aria-label': `Bar ${b.at + n + 1}${text ? `, ${text}` : ''}`, onclick: () => this.page.editing ? this.writeBar(b, n) : this.seekBar(b.at + n) },
-      same ? h('span.dim', '٪') : any ? chords.map(x => this.symbol(x)) : h('span.dim', editing ? '+' : ''));
-    cell.filled = any;
+    const signs = same ? h('span.dim', '٪') : any ? chords.map(x => this.symbol(x)) : h('span.dim', editing ? '+' : ''), words = this.lyrics.cellWords(b.index, n), sung = words || this.lyrics.has(b.index), many = any && chords.length > 1 ? '.many' : '';
+    if (layout) {
+      const cell = h('div.bar.laying' + many, { onclick: () => { if (!this.lyrics.press(b.index, n)) this.seekBar(b.at + n); } }, h('span.harm', signs), words);
+      cell.cell = this.lyrics.starts[b.index] + n;
+      return cell;
+    }
+    const cell = h('button.bar' + many + (sung ? '.worded' : ''), { 'aria-label': `Bar ${b.at + n + 1}${text ? `, ${text}` : ''}`, onclick: () => this.page.editing ? this.writeBar(b, n) : this.seekBar(b.at + n) },
+      sung ? [h('span.harm', signs), words] : signs);
+    cell.filled = any || !!words;
     return cell;
   }
+  /** Draws the bars again after something in them has changed. The bar that sounds lights up with the next frame. */
+  redraw() { this.state = null; this.buildArrangement(); }
   /** Writes the chords of one bar of the arrangement, or of several separated by |. */
   writeBar(b, n) {
     const { transpose } = this.page, at = b.at + n, written = !b.own && this.harmony.bars.find(x => x.block === b.index && x.at <= at + 1e-6 && x.at + x.length > at + 1e-6);
@@ -217,9 +230,7 @@ export class ChordsPanel {
   // ---- the chart from Jazzbook: a store of parts ----
   /** Everything that depends on the key the listener chose. */
   paintKey() {
-    this.state = this.lit = null;
-    this.litBlock = undefined;
-    this.buildArrangement();
+    this.redraw();
     if (!this.chart) { this.chords.replaceChildren(...this.addForm()); return; }
     const { measures } = this.harmony, { song, fixing } = this.page, meter = meterOf(this.chart), shift = chartShift(this.chart, this.songKey) + this.page.transpose, { key } = this.chart;
     this.cells = measures.map((m, i) => h('button.bar' + (m.open === '{' ? '.from' : '') + (m.close === '}' ? '.to' : '') + (m.chords.length > 1 ? '.many' : '') + (m.edited ? '.edited' : ''), { title: m.edited ? 'Corrected by the band' : '', onclick: () => fixing ? this.fixBar(i) : this.jump(i) },
@@ -295,6 +306,7 @@ export class ChordsPanel {
   update(t, playing) {
     if (!this.harmony) return;
     const { bar, musicStart } = countIn(this.page.song), position = (t - musicStart) / bar + 0.002, { now, bar: written, block, nextBlock } = this.harmony.at(position);
+    this.lyrics.sing(block ? block.at + Math.floor(position - block.at) : Math.floor(position));
     const state = `${now?.at} ${Math.floor(position)} ${written?.at} ${block?.index} ${playing}`;
     if (state === this.state) return;
     this.state = state;

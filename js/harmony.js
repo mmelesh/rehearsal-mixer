@@ -192,6 +192,11 @@ export class Harmony {
     });
   }
   part(id) { return this.parts.find(p => p.id === id); }
+  /** Bars of a block where the sections of the form start (A, A, B, A); an intro is not counted. */
+  sectionsOf(block) {
+    const at = this.bars.filter(b => b.block === block.index && this.measures[b.measure].section && this.measures[b.measure].section !== 'i').map(b => Math.floor(b.at - block.at + 1e-6));
+    return at.length ? [...new Set(at)] : [0];
+  }
   add(event) { if (event.length > 1e-6) this.events.push(event); }
   playOwn(slots, at, length, key) {
     const before = this.events.at(-1), total = this.beats, hold = chord => ({ at, length, chord: chord.chord, key: chord.key });

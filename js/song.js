@@ -87,11 +87,15 @@ class Page {
       this.toggle();
     };
     addEventListener('keydown', this.onkey);
+    this.unsaved = e => { if (this.chords.lyrics.changed) e.preventDefault(); }; // closing the window while the lyrics are being laid out
+    addEventListener('beforeunload', this.unsaved);
     let last = performance.now();
     const frame = now => { const dt = Math.min(0.1, Math.max(0, (now - last) / 1000)); last = now; this.paintHead(); this.timeline.tick(engine.now(), engine.playing, dt); this.raf = requestAnimationFrame(frame); };
     this.raf = requestAnimationFrame(frame);
   }
   close() {
+    this.chords.lyrics.leave();
+    removeEventListener('beforeunload', this.unsaved);
     cancelAnimationFrame(this.raf);
     clearTimeout(this.rateTimer);
     clearTimeout(this.keyTimer);
@@ -142,7 +146,7 @@ class Page {
       h('div.songhead', h('h1', song.title), h('span.dim.grow.num', [tidyKey(song.key), `${song.bpm} BPM`].filter(Boolean).join(' · ')), h('button', { onclick: () => editSong(song) }, 'Details'), h('button.primary', { onclick: () => this.upload() }, 'Add track')),
       h('div.transport', this.playBtn, h('button', { onclick: () => this.seek(engine.home), title: 'Back to the beginning' }, 'Start'), h('div.clock', this.clockText, this.barText),
         h('div.speed', { onpointerdown: () => this.tempoHint() }, h('span.dim', 'Speed'), this.rateInput, this.rateText), h('div.key', h('span.dim', 'Key'), h('div.seg', this.keyDown, this.keyList, this.keyUp)), this.loopBtns),
-      this.chords.line,
+      this.chords.line, this.chords.lyrics.line,
       h('div.desk', ruler, this.chords.strip, this.clickRow(), this.groups.map(g => this.channelRow(g)), !this.groups.length && h('div.empty', h('p', 'No tracks yet. Record your part to the click, then press Add track.')), this.masterRow()),
       this.chords.section,
       h('div.cols', this.howTo(), h('section', h('h2', 'Saved mixes'), this.mixList()), song.notes && h('section', h('h2', 'Notes'), h('p.notes', song.notes))), this.cue, this.chords.big);

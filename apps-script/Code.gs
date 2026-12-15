@@ -143,9 +143,26 @@ var ACTIONS = {
   /** The arrangement: which part of the chords, for how many bars, who leads, and a note. */
   savePlan: function (a) {
     return change_(function (db) {
-      var s = find_(db.songs, a.songId, 'Song');
-      s.plan = (a.plan || []).slice(0, 200).map(function (b) {
-        return { part: text_(b.part, 12), bars: num_(b.bars, 0.5, 400, 8), note: text_(b.note, 80), memberId: text_(b.memberId, 40), chords: text_(b.chords, 6000), key: text_(b.key, 20) };
+      var s = find_(db.songs, a.songId, 'Song'), old = s.plan || [];
+      s.plan = (a.plan || []).slice(0, 200).map(function (b, i) {
+        var p = { part: text_(b.part, 12), bars: num_(b.bars, 0.5, 400, 8), note: text_(b.note, 80), memberId: text_(b.memberId, 40), chords: text_(b.chords, 6000), key: text_(b.key, 20) };
+        // A page that was opened before the app had lyrics does not send them: they stay with the same part.
+        var lyrics = text_(b.lyrics === undefined && old[i] && old[i].note === p.note && old[i].bars === p.bars ? old[i].lyrics : b.lyrics, 6000);
+        if (lyrics) p.lyrics = lyrics;
+        return p;
+      });
+    });
+  },
+
+  /** The words: the plain text, and the same words laid over the bars of every part of the arrangement. Either can be left out. */
+  saveLyrics: function (a) {
+    return change_(function (db) {
+      var s = find_(db.songs, a.songId, 'Song'), plan = s.plan || [], text = text_(a.text, 20000);
+      if (a.parts && (a.parts.length !== plan.length || a.parts.some(function (p, i) { return Number(p.bars) !== plan[i].bars; }))) throw fail_('changed', 'Somebody has changed the arrangement. Open the song again and lay out the lyrics once more.');
+      if (a.text !== undefined) { if (text) s.lyrics = text; else delete s.lyrics; }
+      (a.parts || []).forEach(function (p, i) {
+        var lyrics = text_(p.lyrics, 6000);
+        if (lyrics) plan[i].lyrics = lyrics; else delete plan[i].lyrics;
       });
     });
   },
