@@ -298,7 +298,7 @@ export class ChordsPanel {
     const { bar, musicStart } = countIn(this.page.song), at = this.harmony.whereIs(measure, Math.max(0, (this.page.time - musicStart) / bar));
     if (at !== null) this.seekBar(at); else toast('The arrangement does not play this bar.');
   }
-  showBig(on) { this.page.bigOpen = on && !!this.harmony; this.big.hidden = !this.page.bigOpen; this.state = null; }
+  showBig(on) { this.page.bigOpen = on && !!this.harmony; this.big.hidden = !this.page.bigOpen; this.state = null; this.lyrics.shown(); }
   firstChord() { const first = this.harmony?.at(0).now; return first?.chord ? this.symbol(first) : null; }
 
   /** Called for every frame: t is the song time that is heard now. */

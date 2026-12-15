@@ -5,6 +5,48 @@ import { versesOf, readWords, writeWords, linesOf, moveWord, shiftFrom, takeOut,
 
 const short = text => text.length > 24 ? `${text.slice(0, 22).trim()}…` : text;
 
+/**
+ * Two lines of the lyrics: the one to sing and, in grey, the next. All lines of the song are on one long strip that moves up,
+ * in one size, so that nothing changes but the place and the colour.
+ */
+class Roll {
+  constructor() {
+    this.wait = h('div.wait');
+    this.strip = h('div.roll');
+    this.frame = h('div.rollframe', this.strip);
+    this.el = h('div.sing', { hidden: true }, this.wait, this.frame);
+    new ResizeObserver(() => this.fit(this.top, true)).observe(this.el); // also when a phone is turned
+  }
+  set(lines) {
+    this.lines = lines;
+    this.top = null;
+    this.rows = lines.map(line => h('p', line.words.map((w, k) => [k ? ' ' : '', h('span', w.text)])));
+    this.strip.replaceChildren(...this.rows);
+    this.strip.style.setProperty('--n', Math.min(44, Math.max(14, ...lines.map(l => l.words.reduce((n, w) => n + w.text.length + 1, 0)))));
+    this.el.hidden = !lines.length;
+  }
+  /** now: what lineAt found for this bar, or null after the last line. */
+  show(bar, now) {
+    const at = now ? this.lines.indexOf(now.line) : this.lines.length;
+    this.wait.textContent = !now?.wait ? '' : now.wait === 1 ? 'Next bar' : `In ${now.wait} bars`;
+    this.rows.forEach((p, i) => {
+      p.className = i < at ? 'roll-gone' : i === at ? (now.wait ? 'roll-next' : 'roll-now') : i === at + 1 ? 'roll-next' : 'roll-far';
+      if (i >= at) this.lines[i].words.forEach((w, k) => { p.children[k].className = w.at === bar ? 'sounds' : w.at < bar ? 'past' : ''; });
+    });
+    this.fit(at);
+  }
+  /** Puts line `at` at the top. The next line glides there; after a jump in the song it is there at once. */
+  fit(at, resized = false) {
+    if (at === null || !this.rows.length || !this.frame.offsetWidth) return;
+    const tops = this.rows.map(p => p.offsetTop), ends = this.rows.map((p, i) => tops[i] + p.offsetHeight), step = this.top === null ? -1 : at - this.top, glide = !resized && step >= 0 && step <= 2;
+    this.frame.style.height = `${Math.max(...tops.map((t, i) => (ends[i + 1] ?? ends[i]) - t))}px`; // room for any two lines, so that nothing around them moves
+    this.strip.classList.toggle('still', !glide);
+    this.strip.style.transform = `translateY(${-(tops[at] ?? ends.at(-1))}px)`;
+    if (!glide) this.strip.offsetWidth; // the new place counts before the strip may glide again
+    this.top = at;
+  }
+}
+
 export class LyricsPanel {
   /** panel: the ChordsPanel, which draws the bars. What is being laid out now lives on the page, so it survives a rebuild. */
   constructor(panel) {
@@ -20,8 +62,10 @@ export class LyricsPanel {
     if (this.draft && this.draft.counts.join() !== this.counts.join()) { this.page.layout = null; toast('The arrangement has changed, so the unsaved bars of the lyrics are gone.', true); }
     this.section = h('section.chart');
     this.tools = h('div.wordtools', { hidden: true, role: 'toolbar', 'aria-label': 'Lyrics' });
-    this.line = h('div.singline', { hidden: true });
-    this.big = h('div.singbig', { hidden: true });
+    this.rolls = [new Roll(), new Roll()];
+    [this.line, this.big] = this.rolls.map(r => r.el);
+    this.line.classList.add('singline');
+    this.big.classList.add('singbig');
     this.refresh();
     this.buildSection();
   }
@@ -37,7 +81,7 @@ export class LyricsPanel {
     const texts = writeWords(this.words, this.counts);
     this.lines = singing(this.blocks.map((b, i) => ({ at: b.at, length: b.length, lyrics: texts[i] })));
     this.state = null;
-    this.line.hidden = this.big.hidden = !this.lines.length;
+    for (const r of this.rolls) r.set(this.lines);
     this.panel.big.classList.toggle('sung', this.lines.length > 0); // leaves room for the words in the big view
     this.buildTools();
   }
@@ -271,15 +315,13 @@ export class LyricsPanel {
   }
 
   // ---- singing ----
+  /** The big view was opened or closed: the words are painted again with the next frame. */
+  shown() { this.state = this.rolls[1].top = null; }
   /** bar: the bar of the song that sounds now, counted from 0; negative during the count-in. */
   sing(bar) {
     if (!this.lines.length || this.state === bar) return;
     this.state = bar;
     const now = lineAt(this.lines, bar);
-    const paint = line => line.words.map((w, k) => [k ? ' ' : '', h('span' + (w.at === bar ? '.sounds' : w.at < bar ? '.past' : ''), w.text)]);
-    const wait = !now?.wait ? '' : now.wait === 1 ? 'Next bar' : `In ${now.wait} bars`;
-    this.line.replaceChildren(...(now ? [h('p', paint(now.line), wait && h('span.wait', wait))] : []));
-    const size = (line, el) => { el.style.setProperty('--n', Math.max(14, line.words.reduce((n, w) => n + w.text.length + 1, 0))); return el; };
-    this.big.replaceChildren(...(now ? [h('div.wait', wait), size(now.line, h('p', paint(now.line))), now.next ? size(now.next, h('p.after', paint(now.next))) : ''] : []));
+    for (const r of this.rolls) r.show(bar, now);
   }
 }
