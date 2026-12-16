@@ -7,6 +7,7 @@ import { openAlign } from './align.js';
 import { Timeline } from './timeline.js';
 import { ChordsPanel } from './arrangement.js';
 import { countIn, cueAt, placeByClaps, placeInSong } from './countin.js';
+import { exactMix, openMix, newChannel } from './mix.js';
 import { Metronome } from './metronome.js';
 import { MAX_SHIFT, keyAt, keyChoices, tidyKey } from './keys.js';
 
@@ -120,7 +121,7 @@ class Page {
   /** For listening one bar of count-in is enough. The whole of it is played for recording, or while there is nothing else. */
   setHome() { engine.planned = this.chords?.planBars ? this.musicStart + this.chords.planBars * this.bar : 0; engine.home = this.song.tracks.length ? Math.max(0, this.musicStart - this.bar) : 0; }
   get span() { return Math.max(engine.length, this.musicStart + Math.max(8, this.chords?.planBars || 0) * this.bar); }
-  ch(key) { return this.mix.channels[key] ??= { on: true, version: null, volume: 1, pan: 0, mute: false, solo: false }; }
+  ch(key) { return this.mix.channels[key] ??= newChannel(true); }
   chosen(g) { const v = this.ch(g.key).version; return g.versions.find(t => t.id === v) || g.versions[0]; }
   remember() { localStorage.setItem(this.mixKey, JSON.stringify(this.mix)); }
 
@@ -217,17 +218,16 @@ class Page {
   }
   mixList() {
     const use = x => {
-      const s = structuredClone(x.settings);
-      delete s.rate; // the tempo is everybody's own, like the key
-      this.mix = { ...DEFAULT_MIX, click: this.song.click, ...s, channels: s.channels || {} };
+      const { mix, added, gone } = openMix(x.settings, this.groups);
+      this.mix = { ...DEFAULT_MIX, click: this.song.click, ...mix };
       this.remember();
       this.build();
-      toast(`Mix “${x.name}” loaded`);
+      toast([`Mix “${x.name}” loaded.`, added.length && `Newer than the mix, so switched off: ${added.join('; ')}.`, gone.length && `Its version was deleted, the newest one plays instead: ${gone.join('; ')}.`].filter(Boolean).join(' '));
     };
     const remove = async (x, b) => {
       if (await ask(`Delete mix “${x.name}”?`, 'The tracks stay.', 'Delete mix') && await busy(b, '…', () => save('deleteMix', { songId: this.song.id, id: x.id }))) songUpdated();
     };
-    return [h('p.dim', 'Volume, pan and versions are remembered on this device. Save a mix to share it with the band.'),
+    return [h('p.dim', 'Volume, pan and versions are remembered on this device. Save a mix to share it with the band. It keeps exactly these versions of the tracks, also when newer ones are added.'),
       this.song.mixes.length > 0 && h('div.mixes', this.song.mixes.map(x => h('span', h('button', { onclick: () => use(x) }, x.name, h('small.dim', member(x.memberId).name)), h('button', { 'aria-label': `Delete mix ${x.name}`, onclick: e => remove(x, e.currentTarget) }, '×')))),
       h('div', h('button', { onclick: () => this.saveMix() }, 'Save this mix'))];
   }
@@ -235,7 +235,7 @@ class Page {
     const name = h('input', { required: true, maxLength: 60, placeholder: `Without ${instrumentsOf(member(S.me))[0]?.toLowerCase() || 'me'}` }), btn = h('button.primary', 'Save mix');
     const d = dialog(h('form', { onsubmit: async e => {
       e.preventDefault();
-      if (await busy(btn, 'Saving…', () => save('saveMix', { songId: this.song.id, memberId: S.me, name: name.value, settings: this.mix }))) { d.close(); songUpdated(); }
+      if (await busy(btn, 'Saving…', () => save('saveMix', { songId: this.song.id, memberId: S.me, name: name.value, settings: exactMix(this.mix, this.groups, g => this.chosen(g)) }))) { d.close(); songUpdated(); }
     } }, h('h2', 'Save this mix'), field('Name', name), h('div.end', h('button', { type: 'button', onclick: () => d.close() }, 'Cancel'), btn)));
   }
   howTo() {

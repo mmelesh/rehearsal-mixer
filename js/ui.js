@@ -24,7 +24,7 @@ export function toast(text, bad = false) {
   t.textContent = text;
   t.className = 'show' + (bad ? ' bad' : '');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { t.className = ''; }, bad ? 7000 : 3000);
+  toastTimer = setTimeout(() => { t.className = ''; }, bad ? 7000 : Math.max(3000, text.length * 60));
 }
 
 /** Runs a save: locks the button, reports errors, returns undefined on failure. */
