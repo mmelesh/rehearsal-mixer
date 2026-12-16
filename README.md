@@ -4,7 +4,7 @@ A small free app for bands that rehearse at a distance. Everybody records a part
 
 - Songs, set lists, and several versions of every part
 - Mixer with volume, pan, mute, solo and shared mixes
-- Speed from 50% to 150% without changing the pitch, and looping
+- Everybody can listen and record at their own tempo; the click and all tracks follow it without a change of pitch. Looping
 - Everybody can listen and record in their own key; the app transposes each track for each listener
 - Arrangement: the parts in order with their bars, chords, notes and who leads, lit up bar by bar while you play, in the key you hear
 - Chords from a [Jazzbook](https://jazzbook.app) or iReal Pro link as ready parts, or your own

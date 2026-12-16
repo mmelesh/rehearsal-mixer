@@ -1,10 +1,13 @@
 import { h, dialog, busy, sizeCanvas, drawWave, cssColor, clock } from './ui.js';
 import { findClaps } from './audiofile.js';
-import { countIn } from './countin.js';
+import { countIn, placeByClaps } from './countin.js';
 
-/** Window for sliding one track against the click and another track. Changes are heard at once and kept only after Save. */
-export function openAlign({ engine, ctx, song, key, color, name, others, message, onsave }) {
-  const ch = engine.channels.get(key), before = { offset: ch.offset, cut: ch.cut }, { beat, clapStart } = countIn(song);
+/**
+ * Window for sliding one track against the click and another track. Changes are heard at once and kept only after Save.
+ * bpm: the tempo the track was played at. Here everything is in the time of the song; onsave gets the place in the time of the track.
+ */
+export function openAlign({ engine, ctx, song, bpm, key, color, name, others, message, onsave }) {
+  const ch = engine.channels.get(key), { speed } = ch, before = { offset: ch.offset, cut: ch.cut }, { beat, clapStart } = countIn(song);
   const MAX = 30, MIN = 0.25; // seconds visible at the two ends of the zoom slider
   let { offset, cut } = ch, left = clapStart - beat, span = Math.max(6, beat * song.beats * 2.5), saved = false, ref = others[0]?.key || '', raf, timer;
   engine.stop();
@@ -26,13 +29,13 @@ export function openAlign({ engine, ctx, song, key, color, name, others, message
   const refSelect = h('select', { value: ref, onchange: () => { ref = refSelect.value; listen(); } }, others.map(o => h('option', { value: o.key }, o.label)), h('option', { value: '' }, 'Click only'));
   const cutInput = h('input', { type: 'number', min: 0, step: 'any', value: +cut.toFixed(2), inputMode: 'decimal', onchange: () => { cut = Math.max(0, +cutInput.value || 0); apply(); } });
   const saveBtn = h('button.primary', { onclick: async () => {
-    if (await busy(saveBtn, 'Saving…', async () => { await onsave({ offset, cut }); return true; })) { saved = true; d.close(); }
+    if (await busy(saveBtn, 'Saving…', async () => { await onsave({ offset: offset * speed, cut: cut * speed }); return true; })) { saved = true; d.close(); }
   } }, 'Save position');
   const nudge = ms => h('button', { onclick: () => move(ms / 1000), 'aria-label': `Move ${Math.abs(ms)} milliseconds ${ms > 0 ? 'later' : 'earlier'}` }, `${ms > 0 ? '+' : '−'}${Math.abs(ms)}`);
   const claps = h('button', { onclick: () => {
-    const b = ch.buffer, pcm = b.sampleRate === 44100 ? b.getChannelData(0) : resample(b.getChannelData(0), b.sampleRate), t = findClaps(pcm, song.bpm, song.beats);
+    const b = ch.buffer, pcm = b.sampleRate === 44100 ? b.getChannelData(0) : resample(b.getChannelData(0), b.sampleRate), t = findClaps(pcm, bpm, song.beats);
     if (t === null) { status.textContent = 'No claps found. Line the track up by hand.'; return; }
-    offset = clapStart + ch.delay - t;
+    offset = placeByClaps({ ...song, bpm }, t - ch.delay).offset / speed;
     left = clapStart - beat;
     status.textContent = `Claps found ${(t - ch.delay).toFixed(1)} seconds into the recording. Press Play to check.`;
     apply();
@@ -50,12 +53,12 @@ export function openAlign({ engine, ctx, song, key, color, name, others, message
     engine.position = engine.home;
     engine.setRate(rate);
     for (const [id, m] of mixer) engine.setMix(id, m);
-    if (!saved && engine.channels.get(key) === ch) engine.setChannel(key, { buffer: ch.buffer, delay: ch.delay, shift: ch.shift, fixed: ch.fixed, ...before });
+    if (!saved && engine.channels.get(key) === ch) engine.setChannel(key, { buffer: ch.buffer, delay: ch.delay, shift: ch.shift, fixed: ch.fixed, speed, ...before });
   } });
 
   function apply() {
     clearTimeout(timer);
-    timer = setTimeout(() => engine.setChannel(key, { buffer: ch.buffer, delay: ch.delay, shift: ch.shift, fixed: ch.fixed, offset, cut }), 60);
+    timer = setTimeout(() => engine.setChannel(key, { buffer: ch.buffer, delay: ch.delay, shift: ch.shift, fixed: ch.fixed, speed, offset, cut }), 60);
   }
   function move(s) { offset += s; apply(); }
   function toggle() {
@@ -83,7 +86,7 @@ export function openAlign({ engine, ctx, song, key, color, name, others, message
         box.c.fillRect(Math.round((k * beat - left) / span * box.w), 0, box.dpr, box.h);
       }
     }
-    if (c) { const shift = c.delay - off; drawWave(box, c.buffer, left + shift, left + span + shift, cssColor(colorName), until + shift); }
+    if (c) { const at = t => (t - off) * c.speed + c.delay; drawWave(box, c.buffer, at(left), at(left + span), cssColor(colorName), at(until)); }
     if (engine.playing) { box.c.fillStyle = '#eceff1'; box.c.fillRect((engine.now() - left) / span * box.w, 0, 2 * box.dpr, box.h); }
   }
   (function paint() {

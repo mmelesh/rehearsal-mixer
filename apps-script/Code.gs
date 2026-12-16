@@ -98,9 +98,14 @@ var ACTIONS = {
       s.countBars = Math.round(num_(a.countBars, 0, 8, 4));
       s.click = ['all', 'count', 'off'].indexOf(a.click) >= 0 ? a.click : 'all';
       if (isNew) { s.tracks = []; s.mixes = []; s.createdAt = now_(); }
-      if (!isNew && old.bpm === s.bpm && old.beats === s.beats && old.countBars !== s.countBars) {
-        var later = (s.countBars - old.countBars) * s.beats * 60 / s.bpm; // a longer count-in: the music starts later, so do the tracks
-        s.tracks.forEach(function (t) { t.offset += later; t.cut = t.cut ? Math.max(0, t.cut + later) : 0; });
+      // Every track knows the tempo it was played at, and its offset and cut are seconds at that tempo. So a new tempo of the song moves nothing.
+      s.tracks.forEach(function (t) { if (!t.bpm) t.bpm = old.bpm || s.bpm; });
+      if (!isNew && old.beats === s.beats && old.countBars !== s.countBars) {
+        s.tracks.forEach(function (t) { // a longer count-in: the music starts later, so do the tracks
+          var later = (s.countBars - old.countBars) * s.beats * 60 / t.bpm;
+          t.offset += later;
+          t.cut = t.cut ? Math.max(0, t.cut + later) : 0;
+        });
       }
       var moved = Math.round(num_(a.moveBy, -11, 11, 0));
       if (moved) { // the band plays the song in a new key: recordings and personal keys keep their real pitch
@@ -117,6 +122,15 @@ var ACTIONS = {
       var s = find_(db.songs, a.songId, 'Song'), m = find_(db.members, a.memberId, 'Band member');
       if (!s.keys) s.keys = {};
       s.keys[m.id] = shift_(a.shift);
+    });
+  },
+
+  /** The tempo one member likes to hear the song at. Without one the member hears the tempo of the song. */
+  saveTempo: function (a) {
+    return change_(function (db) {
+      var s = find_(db.songs, a.songId, 'Song'), m = find_(db.members, a.memberId, 'Band member'), bpm = num_(a.bpm, 15, 450, 0);
+      if (!s.tempos) s.tempos = {};
+      if (bpm) s.tempos[m.id] = bpm; else delete s.tempos[m.id];
     });
   },
 
@@ -201,7 +215,7 @@ var ACTIONS = {
           id: trackId, fileId: fileId, memberId: m.id, part: part, version: version,
           notes: text_(a.notes, 500), duration: num_(a.duration, 0, 36000, 0),
           offset: num_(a.offset, -3600, 3600, 0), cut: num_(a.cut, 0, 3600, 0),
-          shift: shift_(a.shift), fixed: !!a.fixed,
+          shift: shift_(a.shift), fixed: !!a.fixed, bpm: num_(a.bpm, 15, 450, s.bpm),
           stereo: !!a.stereo, createdAt: now_()
         });
         patchMeta_(fileId, {
@@ -221,6 +235,7 @@ var ACTIONS = {
       if ('offset' in a) t.offset = num_(a.offset, -3600, 3600, 0);
       if ('cut' in a) t.cut = num_(a.cut, 0, 3600, 0);
       if ('shift' in a) t.shift = shift_(a.shift);
+      if ('bpm' in a) t.bpm = num_(a.bpm, 15, 450, t.bpm || 100);
       if ('fixed' in a) t.fixed = !!a.fixed;
       if ('notes' in a) t.notes = text_(a.notes, 500);
     });

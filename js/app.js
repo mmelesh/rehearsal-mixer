@@ -92,8 +92,8 @@ function songDialog(song) {
   const tempo = tempoField(f.bpm, f.beats, s);
   const d = dialog(h('form', { onsubmit: async e => {
     e.preventDefault();
-    const tempo = +f.bpm.value !== s.bpm || +f.beats.value !== s.beats; // another count-in is fine: the server moves the tracks along with it
-    if (song?.tracks.length && tempo && !await ask('Change the click?', `The tracks were recorded to the old click (${s.bpm} BPM) and will not follow the new one. To play the song slower or faster, use Speed instead.`, 'Change it')) return;
+    // The tracks follow another tempo and another count-in, but not another number of beats.
+    if (song?.tracks.length && +f.beats.value !== s.beats && !await ask('Change the beats in a bar?', `The tracks were recorded with ${s.beats} beats in a bar. They will not fit the new bars and the new count-in.`, 'Change it')) return;
     let moveBy = 0;
     const distance = keyDistance(s.key, f.key.value);
     if (song?.tracks.length && distance) {

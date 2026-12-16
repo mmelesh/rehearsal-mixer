@@ -1,5 +1,6 @@
 // Playback engine.
-// Song time 0 is the first click of the count-in. Every track has an `offset`: the song time of its first sample.
+// Song time 0 is the first click of the count-in, in seconds at the tempo of the song. Every track has an `offset`: the song time
+// of its first sample, and a `speed`: how much faster than recorded it plays to keep the tempo of the song.
 // Tracks that need the same change of pitch share one time-stretcher. Every stretcher has the same delay, and tracks that
 // need no change are held back by exactly that delay, so speed and key can never push the tracks out of sync.
 import SignalsmithStretch from '../vendor/SignalsmithStretch.mjs';
@@ -35,14 +36,14 @@ export class Engine {
   }
 
   // ---- mixer ----
-  setChannel(id, { buffer, offset = 0, cut = 0, delay = 0, shift = 0, fixed = false }) {
+  setChannel(id, { buffer, offset = 0, cut = 0, delay = 0, shift = 0, fixed = false, speed = 1 }) {
     let ch = this.channels.get(id);
     if (!ch) {
       ch = { gain: this.ctx.createGain(), pan: this.ctx.createStereoPanner(), volume: 1, mute: false, solo: false };
       ch.gain.connect(ch.pan); // play() decides where the pan goes next
       this.channels.set(id, ch);
     }
-    Object.assign(ch, { buffer, offset, cut, delay, shift, fixed }); // shift: semitones between the key it was played in and the song key
+    Object.assign(ch, { buffer, offset, cut, delay, shift, fixed, speed }); // shift: semitones between the key it was played in and the song key
     this.applyGains();
     return this.refresh();
   }
@@ -75,14 +76,15 @@ export class Engine {
   setClick(c) { Object.assign(this.click, c); return this.refresh(); }
   setRate(r) { if (r === this.rate) return; const p = this.now(); this.rate = r; this.position = p; return this.playing ? this.play(p) : undefined; }
   setTranspose(n) { if (n === this.transpose) return; this.transpose = n; return this.refresh(); }
-  pitchOf(ch) { return ch.fixed ? 0 : this.transpose - ch.shift; }
+  /** Semitones the stretcher has to add: the change of key, and what playing slower or faster did to the pitch. */
+  pitchOf(ch) { return Math.round(((ch.fixed ? 0 : this.transpose - ch.shift) - 12 * Math.log2(this.rate * ch.speed)) * 1e4) / 1e4; }
   setLoop(loop) { const p = this.now(); this.loop = loop && loop.b - loop.a > 0.25 ? loop : null; this.position = p; return this.playing ? this.play(p) : undefined; }
   refresh() { return this.playing ? this.play(this.now()) : undefined; }
   seek(t) { this.position = Math.max(0, t); return this.playing ? this.play(this.position) : undefined; }
 
   get length() {
     let end = 0;
-    for (const c of this.channels.values()) end = Math.max(end, c.offset + c.buffer.duration - c.delay);
+    for (const c of this.channels.values()) end = Math.max(end, c.offset + (c.buffer.duration - c.delay) / c.speed);
     return end;
   }
   now() {
@@ -107,9 +109,8 @@ export class Engine {
 
   async play(from = this.position) {
     const run = ++this.run;
-    // Playing slower or faster also moves the pitch, so every group gets that moved back plus its own change of key.
-    const correction = pitch => pitch - 12 * Math.log2(this.rate);
-    const changes = () => [...new Set([...this.channels.values()].map(c => this.pitchOf(c)))].filter(p => correction(p) !== 0);
+    // Tracks that need the same correction of pitch share a stretcher.
+    const changes = () => [...new Set([...this.channels.values()].map(c => this.pitchOf(c)))].filter(p => p !== 0);
     const ready = await Promise.all(changes().map((_, i) => this.stretcher(i)));
     if (this.ctx.state === 'suspended') await this.ctx.resume?.();
     if (run !== this.run) return; // a newer play/stop arrived while we were waiting
@@ -124,7 +125,7 @@ export class Engine {
       let middle = null;
       if (i >= 0) {
         middle = ready[i].node;
-        middle.schedule({ active: true, semitones: correction(pitch), tonalityHz: this.ctx.sampleRate / 2 });
+        middle.schedule({ active: true, semitones: pitch, tonalityHz: this.ctx.sampleRate / 2 });
       } else if (process) {
         middle = this.ctx.createDelay(1);
         middle.delayTime.value = this.latency;
@@ -179,11 +180,11 @@ export class Engine {
     const { ctx, rate } = this, nodes = [], tEnd = t0 + (to - from) / rate;
     for (const ch of this.channels.values()) {
       const start = Math.max(from, ch.offset, ch.cut); // song time at which this track becomes audible
-      const into = start - ch.offset + ch.delay;
+      const into = (start - ch.offset) * ch.speed + ch.delay; // in seconds of the recording
       if (start >= to || into >= ch.buffer.duration) continue;
       const node = ctx.createBufferSource();
       node.buffer = ch.buffer;
-      node.playbackRate.value = rate;
+      node.playbackRate.value = rate * ch.speed;
       node.connect(ch.gain);
       node.start(t0 + (start - from) / rate, into);
       node.stop(tEnd);
