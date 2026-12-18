@@ -82,11 +82,11 @@ export function openAlign({ engine, ctx, song, bpm, key, color, name, others, me
     const box = sizeCanvas(el);
     if (beat / span * box.w > 4) {
       for (let k = Math.max(0, Math.ceil(left / beat)); k * beat < left + span; k++) {
-        box.c.fillStyle = k % song.beats ? '#3a4147' : '#8b969e';
+        box.c.fillStyle = (engine.click.accent ? engine.click.accent(k) : k % song.beats === 0) ? '#8b969e' : '#3a4147';
         box.c.fillRect(Math.round((k * beat - left) / span * box.w), 0, box.dpr, box.h);
       }
     }
-    if (c) { const at = t => (t - off) * c.speed + c.delay; drawWave(box, c.buffer, at(left), at(left + span), cssColor(colorName), at(until)); }
+    if (c) { const at = t => (engine.map.toReal(t) - off) * c.speed + c.delay; drawWave(box, c.buffer, left, left + span, cssColor(colorName), (until - off) * c.speed + c.delay, at); }
     if (engine.playing) { box.c.fillStyle = '#eceff1'; box.c.fillRect((engine.now() - left) / span * box.w, 0, 2 * box.dpr, box.h); }
   }
   (function paint() {

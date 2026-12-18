@@ -6,6 +6,7 @@ import { keyAt, tidyKey } from './keys.js';
 import { countIn } from './countin.js';
 import { Harmony, readChart, chartShift, chartKey, meterOf, barsText, barText, parseBars, transposeBar, transposeBars, typedText, formOf } from './harmony.js';
 import { LyricsPanel } from './words.js';
+import { tempoMap, marksOf, readMarks, writeMarks, barGrid, readMeters, writeMeters, meterLabel } from './tempo.js';
 import { transposeKey } from '../vendor/jazzbook/chords.js';
 
 const JAZZBOOK = 'https://jazzbook.app';
@@ -23,6 +24,8 @@ export class ChordsPanel {
     this.chart = page.song.chart || null;
     this.plan = page.song.plan || [];
     this.harmony = this.chart || this.plan.length ? this.harmonyOf(this.plan) : null;
+    this.grid = barGrid(page.song, this.plan.length ? this.harmony.meterMarks : []);
+    this.tempo = tempoMap(page.song, this.plan.length ? marksOf(this.harmony.blocks) : [], this.grid);
     this.line = h('div.now', { hidden: !this.harmony });
     this.strip = h('div.ch.ruler.parts', { hidden: !this.plan.length }, h('span.dim.small', 'Arrangement'), this.stripWave = h('div.wave'), h('span', ''));
     this.arrangement = h('section.chart');
@@ -53,7 +56,7 @@ export class ChordsPanel {
   titleOf(block) { return block.note || this.partName(block).replace(/^./, c => c.toUpperCase()); }
   /** Saves the arrangement; a block stores only what belongs to it. */
   async storePlan(plan, message) {
-    await save('savePlan', { songId: this.page.song.id, plan: plan.map(({ part, bars, note, memberId, lyrics, chords, key }) => ({ part, bars, note, memberId, lyrics: lyrics || '', chords: chords || '', key: chords ? key || '' : '' })) });
+    await save('savePlan', { songId: this.page.song.id, plan: plan.map(({ part, bars, note, memberId, lyrics, tempos, meters, chords, key }) => ({ part, bars, note, memberId, lyrics: lyrics || '', tempos: tempos || '', meters: meters || '', chords: chords || '', key: chords ? key || '' : '' })) });
     this.page.updated();
     toast(message);
   }
@@ -79,26 +82,28 @@ export class ChordsPanel {
 
   // ---- arrangement: every bar the band plays ----
   buildArrangement() {
-    const { song, editing, layout } = this.page, { bar } = countIn(song);
+    const { song, editing, layout, tempoEdit } = this.page, { grid } = this, real = t => this.tempo.toReal(t);
     this.lit = this.litBlock = this.state = null;
     this.rows = [];
     this.barCells = []; // [block][bar]
-    const head = h('div.row', h('h2', 'Arrangement'), h('span.dim.grow.num', this.plan.length ? [`${barsText(this.planBars)}, ${clock(this.planBars * bar)}`, this.heardKey].filter(Boolean).join(', ') : ''),
-      !layout && this.plan.length > 0 && h('button', { 'aria-pressed': !!editing, onclick: () => { this.page.editing = !editing; this.paintKey(); } }, editing ? 'Done' : 'Edit chords'),
-      !layout && !editing && this.plan.length > 0 && this.lyrics.verses.length > 0 && h('button', { onclick: () => this.lyrics.open() }, 'Edit lyrics'),
-      !layout && h('button' + (this.plan.length ? '' : '.primary'), { onclick: () => this.editPlan() }, this.plan.length ? 'Edit parts' : 'Build the arrangement'));
+    const head = h('div.row', h('h2', 'Arrangement'), h('span.dim.grow.num', this.plan.length ? [`${barsText(this.planBars)}, ${clock(real(grid.timeOf(this.planBars)) - real(grid.timeOf(0)))}`, this.heardKey].filter(Boolean).join(', ') : ''),
+      tempoEdit && h('button', { 'aria-pressed': true, onclick: () => { this.page.tempoEdit = false; this.redraw(); } }, 'Done'),
+      !layout && !tempoEdit && this.plan.length > 0 && h('button', { 'aria-pressed': !!editing, onclick: () => { this.page.editing = !editing; this.paintKey(); } }, editing ? 'Done' : 'Edit chords'),
+      !layout && !editing && !tempoEdit && this.plan.length > 0 && h('button', { onclick: () => { this.page.tempoEdit = true; this.redraw(); } }, 'Tempo & meter'),
+      !layout && !editing && !tempoEdit && this.plan.length > 0 && this.lyrics.verses.length > 0 && h('button', { onclick: () => this.lyrics.open() }, 'Edit lyrics'),
+      !layout && !tempoEdit && h('button' + (this.plan.length ? '' : '.primary'), { onclick: () => this.editPlan() }, this.plan.length ? 'Edit parts' : 'Build the arrangement'));
     if (!this.plan.length) {
       this.arrangement.replaceChildren(head, h('p.dim', this.chart ? 'For now the form of the chart below goes round until the song ends. Build the arrangement to put the parts in your own order, add an intro with your own chords, and note who plays what.' : 'Write down the parts of the song in order: how many bars each one lasts, its chords, and who plays what. You see it while the song plays.'));
       return;
     }
-    this.arrangement.replaceChildren(head, h('p.dim', layout ? 'Drag a word to its bar, or out of the bars to remove it with the rest of that bar. Or press the word and then the bar. Press an empty place in a bar to play from it.' : editing ? 'Press a bar to write its chords.' : 'Press a bar to play from it.'), h('div.partlist', this.harmony.blocks.map(b => {
+    this.arrangement.replaceChildren(head, h('p.dim', layout ? 'Drag a word to its bar, or out of the bars to remove it with the rest of that bar. Or press the word and then the bar. Press an empty place in a bar to play from it.' : tempoEdit ? `Press a bar to set the tempo or the beats in a bar from that bar on. A tempo changes gradually over the bar before. The song starts at ${song.bpm} BPM in ${meterLabel(song.beats)}, set in Details.` : editing ? 'Press a bar to write its chords.' : 'Press a bar to play from it.'), h('div.partlist', this.harmony.blocks.map(b => {
       const row = h('button.part', { color: this.colorOf(b), title: 'Play from here', onclick: () => this.seekBar(b.at) }, h('span.num.dim', `${b.at + 1}–${b.at + b.length}`), h('b', this.titleOf(b)),
         h('span.dim', b.missing ? h('span.warn', `Part ${b.part} is not in the chart below`) : [b.note && this.partName(b), barsText(b.length)].filter(Boolean).join(', ')), b.memberId && h('span.chip', { color: this.colorOf(b) }, member(b.memberId).name));
       this.lastBar = '';
       const cells = Array.from({ length: Math.ceil(b.length) }, (_, n) => this.barCell(b, n));
       this.rows.push(row);
       this.barCells.push(cells);
-      return h('div.block', { color: this.colorOf(b) }, row, cells.some(c => c.filled) || editing || layout ? h('div.form' + (editing || layout ? '.fixing' : ''), cells) : '');
+      return h('div.block', { color: this.colorOf(b) }, row, cells.some(c => c.filled) || editing || layout || tempoEdit ? h('div.form' + (editing || layout || tempoEdit ? '.fixing' : ''), cells) : '');
     })));
   }
   barCell(b, n) {
@@ -111,13 +116,39 @@ export class ChordsPanel {
       cell.cell = this.lyrics.starts[b.index] + n;
       return cell;
     }
-    const cell = h('button.bar' + many + (sung ? '.worded' : ''), { 'aria-label': `Bar ${b.at + n + 1}${text ? `, ${text}` : ''}`, onclick: () => this.page.editing ? this.writeBar(b, n) : this.seekBar(b.at + n) },
-      sung ? [h('span.harm', signs), words] : signs);
-    cell.filled = any || !!words;
+    const { tempoEdit } = this.page, mark = tempoEdit && readMarks(b.tempos).find(m => m.bar === n), ramp = tempoEdit && this.tempo.rampAt(b.at + n), meter = readMeters(b.meters).find(m => m.bar === n && b.at + n >= 1);
+    const cell = h('button.bar' + many + (sung ? '.worded' : ''), { 'aria-label': `Bar ${b.at + n + 1}${text ? `, ${text}` : ''}`, onclick: () => tempoEdit ? this.writeTempo(b, n) : this.page.editing ? this.writeBar(b, n) : this.seekBar(b.at + n) },
+      sung ? [h('span.harm', signs), words] : signs, h('span.marks', meter && h('span.metermark', meterLabel(meter.beats)), mark ? h('span.tempomark', `${mark.bpm}`) : ramp ? h('span.tempomark.ramp', `${Math.round(ramp.from)}→${Math.round(ramp.to)}`) : ''));
+    cell.filled = any || !!words || !!meter;
     return cell;
   }
   /** Draws the bars again after something in them has changed. The bar that sounds lights up with the next frame. */
   redraw() { this.state = null; this.buildArrangement(); }
+  /** Sets the tempo and the beats in a bar from one bar of a part on, or takes the marks away. */
+  writeTempo(b, n) {
+    const { song } = this.page, at = b.at + n, marks = readMarks(b.tempos), mark = marks.find(m => m.bar === n), meters = readMeters(b.meters), meter = meters.find(m => m.bar === n);
+    if (at < 1) { toast(`The song starts at ${song.bpm} BPM in ${meterLabel(song.beats)}. Change that in Details.`); return; }
+    const was = { bpm: Math.round(this.tempo.tempoAt(this.grid.timeOf(at)) * 10) / 10, beats: this.grid.beatsAt(at) }, before = { bpm: this.tempo.tempoAt(this.grid.timeOf(at - 0.01)), beats: this.grid.beatsAt(at - 1) };
+    const tempo = h('input', { type: 'number', min: 20, max: 400, step: 'any', inputMode: 'decimal', value: mark?.bpm ?? was.bpm, required: true });
+    const beats = h('input', { type: 'number', min: 1, max: 16, step: 1, inputMode: 'numeric', value: meter?.beats ?? was.beats, required: true });
+    const btn = h('button.primary', 'Save'), store = async (bpm, n2) => {
+      // A mark is kept only where something changes; the same value as before the bar needs no mark.
+      const keepTempo = bpm && Math.abs(bpm - before.bpm) > 0.05, keepBeats = n2 && n2 !== before.beats;
+      const nextTempos = writeMarks([...marks.filter(m => m.bar !== n), ...(keepTempo ? [{ bar: n, bpm }] : [])]), nextMeters = writeMeters([...meters.filter(m => m.bar !== n), ...(keepBeats ? [{ bar: n, beats: n2 }] : [])]);
+      if (nextTempos === (b.tempos || '') && nextMeters === (b.meters || '')) { d.close(); return; }
+      if (song.tracks.length && !await ask('Change the tempo or the meter?', 'The tracks were recorded with the old ones. From this bar on they will not fit the click and the bars any more.', 'Change it')) return;
+      await this.storePlan(this.plan.map((x, i) => i === b.index ? { ...x, tempos: nextTempos, meters: nextMeters } : x), [keepTempo && `${bpm} BPM`, keepBeats && meterLabel(n2)].filter(Boolean).join(', ').replace(/^(.)/, `From bar ${at + 1} on: $1`) || 'Marks removed');
+      d.close();
+    };
+    const d = dialog(h('form', { onsubmit: async e => {
+      e.preventDefault();
+      const bpm = +tempo.value, n2 = +beats.value;
+      if (bpm >= 20 && bpm <= 400 && Number.isInteger(n2) && n2 >= 1 && n2 <= 16) await busy(btn, 'Saving…', () => store(Math.round(bpm * 10) / 10, n2));
+    } }, h('h2', `${this.titleOf(b)}, bar ${n + 1}`), h('div.two', field(`Tempo from bar ${at + 1} on, BPM`, tempo), field('Beats in a bar from here on', beats)),
+      h('p.dim.small', `A new tempo comes gradually over bar ${at} and is there at the start of bar ${at + 1}. To change it more slowly, set marks in several bars in a row. The personal tempo of everybody follows: at 90% it is 90% of every mark. Beats in a bar change at once and stay until the next change.`),
+      h('div.end', (mark || meter) && h('button.quiet.danger.left', { type: 'button', onclick: e => busy(e.currentTarget, 'Removing…', () => store(null, null)) }, 'Remove marks'), h('button', { type: 'button', onclick: () => d.close() }, 'Cancel'), btn)));
+    tempo.select();
+  }
   /** Writes the chords of one bar of the arrangement, or of several separated by |. */
   writeBar(b, n) {
     const { transpose } = this.page, at = b.at + n, written = !b.own && this.harmony.bars.find(x => x.block === b.index && x.at <= at + 1e-6 && x.at + x.length > at + 1e-6);
@@ -155,15 +186,15 @@ export class ChordsPanel {
 
   /** Lays the parts out above the tracks; span is the length of the visible window in seconds. */
   placeStrip(span) {
-    const { bar, musicStart } = countIn(this.page.song);
-    this.segments.forEach((el, i) => { const b = this.harmony.blocks[i]; el.style.left = `${(musicStart + b.at * bar) / span * 100}%`; el.style.width = `${b.length * bar / span * 100}%`; });
+    const { grid } = this;
+    this.segments.forEach((el, i) => { const b = this.harmony.blocks[i], from = grid.timeOf(b.at); el.style.left = `${from / span * 100}%`; el.style.width = `${(grid.timeOf(b.at + b.length) - from) / span * 100}%`; });
   }
 
   /** Moves the parts with the window. The name of a part that began earlier stays readable at the left edge. */
   moveStrip(view, seconds, width) {
-    const { bar, musicStart } = countIn(this.page.song), px = t => t / seconds * width;
+    const { grid } = this, px = t => t / seconds * width;
     this.stripTrack.style.transform = `translateX(${-px(view)}px)`;
-    this.segments.forEach((el, i) => { const b = this.harmony.blocks[i], hidden = px(view - musicStart - b.at * bar); el.firstChild.style.transform = hidden > 0 ? `translateX(${Math.min(hidden, px(b.length * bar))}px)` : ''; });
+    this.segments.forEach((el, i) => { const b = this.harmony.blocks[i], hidden = px(view - grid.timeOf(b.at)); el.firstChild.style.transform = hidden > 0 ? `translateX(${Math.min(hidden, px(grid.timeOf(b.at + b.length) - grid.timeOf(b.at)))}px)` : ''; });
   }
 
   editPlan() {
@@ -293,9 +324,9 @@ export class ChordsPanel {
   }
 
   // ---- playing ----
-  seekBar(at) { const { bar, musicStart } = countIn(this.page.song); this.page.seek(musicStart + at * bar); }
+  seekBar(at) { this.page.seek(this.grid.timeOf(at)); }
   jump(measure) {
-    const { bar, musicStart } = countIn(this.page.song), at = this.harmony.whereIs(measure, Math.max(0, (this.page.time - musicStart) / bar));
+    const at = this.harmony.whereIs(measure, Math.max(0, this.grid.posOf(this.page.time)));
     if (at !== null) this.seekBar(at); else toast('The arrangement does not play this bar.');
   }
   showBig(on) { this.page.bigOpen = on && !!this.harmony; this.big.hidden = !this.page.bigOpen; this.state = null; this.lyrics.shown(); }
@@ -304,7 +335,7 @@ export class ChordsPanel {
   /** Called for every frame: t is the song time that is heard now. */
   update(t, playing) {
     if (!this.harmony) return;
-    const { bar, musicStart } = countIn(this.page.song), position = (t - musicStart) / bar + 0.002, { now, bar: written, block, nextBlock } = this.harmony.at(position);
+    const position = this.grid.posOf(t) + 0.002, { now, bar: written, block, nextBlock } = this.harmony.at(position);
     this.lyrics.sing(block ? block.at + Math.floor(position - block.at) : Math.floor(position));
     const state = `${now?.at} ${Math.floor(position)} ${written?.at} ${block?.index} ${playing}`;
     if (state === this.state) return;

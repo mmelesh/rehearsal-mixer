@@ -163,6 +163,11 @@ var ACTIONS = {
         // A page that was opened before the app had lyrics does not send them: they stay with the same part.
         var lyrics = text_(b.lyrics === undefined && old[i] && old[i].note === p.note && old[i].bars === p.bars ? old[i].lyrics : b.lyrics, 6000);
         if (lyrics) p.lyrics = lyrics;
+        // The same for the tempo marks: "4:150 9:140", the bar inside the part and the tempo from there on.
+        var tempos = text_(b.tempos === undefined && old[i] && old[i].note === p.note && old[i].bars === p.bars ? old[i].tempos : b.tempos, 2000);
+        if (tempos) p.tempos = tempos;
+        var meters = text_(b.meters === undefined && old[i] && old[i].note === p.note && old[i].bars === p.bars ? old[i].meters : b.meters, 2000);
+        if (meters) p.meters = meters;
         return p;
       });
     });

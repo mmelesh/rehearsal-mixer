@@ -7,7 +7,7 @@ const HEAD = 0.3;        // while playing, the playhead stays this far from the 
 const HANDS_OFF = 2500;  // ms after the last touch before the window follows the music again
 
 export class Timeline {
-  /** page: { bar, span, loop, seek(t), select({ a, b }), draw(from, seconds), moved(view, seconds, width), drafted(range) } */
+  /** page: { bar, span, wholeBars(a, b), loop, seek(t), select({ a, b }), draw(from, seconds), moved(view, seconds, width), drafted(range) } */
   constructor(page) {
     this.page = page;
     this.view = 0;      // song time at the left edge
@@ -88,8 +88,7 @@ export class Timeline {
   }
   /** Whole bars between two times. */
   range(a, b) {
-    const { bar } = this.page, first = Math.floor(Math.max(0, Math.min(a, b)) / bar + 0.02), last = Math.max(first + 1, Math.ceil(Math.max(a, b) / bar - 0.02));
-    return { a: first * bar, b: last * bar };
+    return this.page.wholeBars(a, b);
   }
 
   /** The whole song in miniature, with the window as a handle. parts: [{ at, length, color }] in seconds. */

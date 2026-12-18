@@ -9,6 +9,7 @@ import { parseMusic, buildMeasures, expandForm, resolvedChords, slotDurations, t
 import { displayChord, chordParts, transposeKey, MAJOR_KEYS, MINOR_KEYS } from '../vendor/jazzbook/chords.js';
 import { normalizeChord } from '../vendor/jazzbook/textchart.js';
 import { parseKey, keyDistance, tidyKey } from './keys.js';
+import { readMeters } from './tempo.js';
 
 const LIBRARY = 'https://jazzbook.app/data/library.json';
 const MAX_BARS = 3000;
@@ -172,6 +173,9 @@ export class Harmony {
     this.chart = chart || null;
     this.key = key || (chart ? chartKey(chart) : '');
     this.beats = beats;
+    // Beats in a bar can change from a bar of a part on (`meters`); before the blocks are played their places are known from `bars`.
+    let at = 0;
+    this.meterMarks = plan.flatMap(item => { const list = readMeters(item.meters).map(m => ({ bar: at + m.bar, beats: m.beats })); at += item.bars; return list; });
     this.measures = chart ? measuresOf(chart) : [];
     this.parts = chart ? partsOf(chart) : [];
     this.scale = chart ? chart.barScale / timeBeats(meterOf(chart).time) : 1;
@@ -192,6 +196,8 @@ export class Harmony {
     });
   }
   part(id) { return this.parts.find(p => p.id === id); }
+  /** Beats in the bar at this position. */
+  beatsAt(bar) { let n = this.beats; for (const m of this.meterMarks) if (m.bar <= bar + 1e-9 && m.bar >= 1) n = m.beats; return n; }
   /** Bars of a block where the sections of the form start (A, A, B, A); an intro is not counted. */
   sectionsOf(block) {
     const at = this.bars.filter(b => b.block === block.index && this.measures[b.measure].section && this.measures[b.measure].section !== 'i').map(b => Math.floor(b.at - block.at + 1e-6));
@@ -199,7 +205,7 @@ export class Harmony {
   }
   add(event) { if (event.length > 1e-6) this.events.push(event); }
   playOwn(slots, at, length, key) {
-    const before = this.events.at(-1), total = this.beats, hold = chord => ({ at, length, chord: chord.chord, key: chord.key });
+    const before = this.events.at(-1), total = this.beatsAt(at), hold = chord => ({ at, length, chord: chord.chord, key: chord.key });
     if (!slots.length) { if (before && Math.abs(before.at + before.length - at) < 1e-6) this.add(hold(before)); return; }
     const chords = slotDurations(slots, total < 10 ? `${total}4` : '44'), beats = total < 10 ? total : 4;
     if (chords[0]?.beat !== 0 && before && Math.abs(before.at + before.length - at) < 1e-6) this.add({ ...hold(before), length: Math.min(length, (chords[0]?.beat ?? beats) / beats) });
@@ -208,7 +214,7 @@ export class Harmony {
   play(order, block, stop = Infinity) {
     for (const i of order) {
       if (this.end >= stop - 1e-6) return;
-      const m = this.measures[i], full = m.beats * this.scale, length = Math.min(full, stop - this.end);
+      const m = this.measures[i], full = m.beats * this.scale * this.beats / this.beatsAt(this.end), length = Math.min(full, stop - this.end);
       this.bars.push({ at: this.end, length, measure: i, block, round: this.round });
       for (const c of chordsIn(this.measures, i)) {
         const at = c.beat / m.beats * full;
@@ -252,15 +258,16 @@ export class Harmony {
   slotsAt(bar) {
     const slots = [];
     let last = null;
-    for (let b = 0; b < this.beats; b++) {
-      const at = bar + b / this.beats, event = sounding(this.events[find(this.events, at)], at);
+    const n = this.beatsAt(bar);
+    for (let b = 0; b < n; b++) {
+      const at = bar + b / n, event = sounding(this.events[find(this.events, at)], at);
       if (!event) { if (last) slots.push({ chord: null }); last = null; continue; }
       slots.push(last && sameChord(event.chord, last.chord) && event.key === last.key ? { hold: true } : { chord: event.chord, key: event.key });
       last = event;
     }
     // "D-7 / G7 /" reads easier as "D-7 G7", and one chord needs no slashes at all.
-    const chords = slots.filter(x => !x.hold), each = this.beats / chords.length;
-    return slots.length === this.beats && chords.every((_, k) => !slots[Math.round(k * each)].hold) && Number.isInteger(each) ? chords : slots;
+    const chords = slots.filter(x => !x.hold), each = n / chords.length;
+    return slots.length === n && chords.every((_, k) => !slots[Math.round(k * each)].hold) && Number.isInteger(each) ? chords : slots;
   }
   /** The same bar as text that can be typed again, in the key of the song moved by `transpose`. */
   textAt(bar, transpose = 0) { return wordsOf(this.slotsAt(bar).map(x => x.chord ? { chord: this.move(x, transpose) } : x)); }

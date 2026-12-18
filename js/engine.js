@@ -1,6 +1,8 @@
 // Playback engine.
 // Song time 0 is the first click of the count-in, in seconds at the tempo of the song. Every track has an `offset`: the song time
 // of its first sample, and a `speed`: how much faster than recorded it plays to keep the tempo of the song.
+// With a tempo map the song gets faster or slower in places. Outside, the engine speaks song time (bars stay bars);
+// inside, everything is scheduled in real time, in which tracks, click and listener all run evenly.
 // Tracks that need the same change of pitch share one time-stretcher. Every stretcher has the same delay, and tracks that
 // need no change are held back by exactly that delay, so speed and key can never push the tracks out of sync.
 import SignalsmithStretch from '../vendor/SignalsmithStretch.mjs';
@@ -22,6 +24,7 @@ export class Engine {
     this.channels = new Map();
     this.click = { mode: 'all', bpm: 100, beats: 4, countBars: 2 };
     this.rate = 1;
+    this.map = { toReal: t => t, toSong: r => r }; // song time to real time and back
     this.transpose = 0;  // semitones the listener wants above or below the key of the song
     this.stretchers = []; // Promise<{ node, latency }>, kept for reuse
     this.groups = [];
@@ -74,6 +77,7 @@ export class Engine {
 
   // ---- settings that need the schedule to be rebuilt ----
   setClick(c) { Object.assign(this.click, c); return this.refresh(); }
+  setMap(m) { if (m === this.map) return; const p = this.now(); this.map = m; this.position = p; return this.playing ? this.play(p) : undefined; }
   setRate(r) { if (r === this.rate) return; const p = this.now(); this.rate = r; this.position = p; return this.playing ? this.play(p) : undefined; }
   setTranspose(n) { if (n === this.transpose) return; this.transpose = n; return this.refresh(); }
   /** Semitones the stretcher has to add: the change of key, and what playing slower or faster did to the pitch. */
@@ -82,7 +86,9 @@ export class Engine {
   refresh() { return this.playing ? this.play(this.now()) : undefined; }
   seek(t) { this.position = Math.max(0, t); return this.playing ? this.play(this.position) : undefined; }
 
-  get length() {
+  /** Where the last track ends, in song time. */
+  get length() { return this.map.toSong(this.realLength); }
+  get realLength() {
     let end = 0;
     for (const c of this.channels.values()) end = Math.max(end, c.offset + (c.buffer.duration - c.delay) / c.speed);
     return end;
@@ -92,7 +98,7 @@ export class Engine {
     const t = this.ctx.currentTime - this.latency;
     let pass = this.passes[0];
     for (const p of this.passes) if (p.t0 <= t) pass = p;
-    return pass ? Math.min(pass.to, Math.max(pass.from, pass.from + (t - pass.t0) * this.rate)) : this.position;
+    return pass ? this.map.toSong(Math.min(pass.to, Math.max(pass.from, pass.from + (t - pass.t0) * this.rate))) : this.position;
   }
 
   stretcher(i) {
@@ -140,11 +146,10 @@ export class Engine {
     }
     const L = this.loop;
     if (L && (from < L.a - 0.02 || from >= L.b - 0.02)) from = L.a;
-    const end = L ? L.b : this.songEnd;
-    if (from >= end) from = 0;
+    if (from >= (L ? L.b : this.map.toSong(this.songEnd))) from = 0;
     this.playing = true;
     this.passes = [];
-    this.schedulePass(t0, from, end);
+    this.schedulePass(t0, this.map.toReal(from), L ? this.map.toReal(L.b) : this.songEnd);
     clearInterval(this.timer);
     this.timer = setInterval(() => this.tick(), 200);
     this.tick();
@@ -155,19 +160,20 @@ export class Engine {
     for (const { input, middle, out } of this.groups) { input.disconnect(); middle?.disconnect(); out.disconnect(); }
     this.groups = [];
   }
-  /** A song lasts as long as its tracks or its arrangement, whichever is longer. */
-  get songEnd() { return Math.max(this.length, this.planned, this.clickOnlyLength()); }
-  clickOnlyLength() { return this.length > 0 || this.planned > 0 || this.click.mode === 'off' ? 0 : 600; }
+  /** A song lasts as long as its tracks or its arrangement, whichever is longer. In real time. */
+  get songEnd() { return Math.max(this.realLength, this.map.toReal(this.planned), this.clickOnlyLength()); }
+  clickOnlyLength() { return this.realLength > 0 || this.planned > 0 || this.click.mode === 'off' ? 0 : 600; }
 
   tick() {
     const t = this.ctx.currentTime - this.latency;
     while (this.passes.length > 1 && this.passes[1].t0 <= t) this.passes.shift();
     const last = this.passes.at(-1), lastEnd = last.t0 + (last.to - last.from) / this.rate;
     if (this.loop) {
+      const a = this.map.toReal(this.loop.a), b = this.map.toReal(this.loop.b);
       let next = lastEnd;
       while (next < this.ctx.currentTime + QUEUE_AHEAD) {
-        this.schedulePass(next, this.loop.a, this.loop.b);
-        next += (this.loop.b - this.loop.a) / this.rate;
+        this.schedulePass(next, a, b);
+        next += (b - a) / this.rate;
       }
     } else if (t >= lastEnd) {
       this.stop();
@@ -176,6 +182,7 @@ export class Engine {
     }
   }
 
+  /** from and to are real time. */
   schedulePass(t0, from, to) {
     const { ctx, rate } = this, nodes = [], tEnd = t0 + (to - from) / rate;
     for (const ch of this.channels.values()) {
@@ -194,11 +201,12 @@ export class Engine {
     if (mode !== 'off') {
       const beat = 60 / bpm, last = mode === 'count' ? countBars * beats : Infinity;
       const stopAt = Math.min(to, mode === 'count' ? Infinity : this.songEnd);
-      for (let k = Math.max(0, Math.ceil(from / beat - 1e-6)); k < last && k * beat < stopAt - 1e-6; k++) {
+      const at = k => this.map.toReal(k * beat);
+      for (let k = Math.max(0, Math.ceil(this.map.toSong(from) / beat - 1e-6)); k < last && at(k) < stopAt - 1e-6; k++) {
         const node = ctx.createBufferSource();
-        node.buffer = this.clickSound(k % beats === 0);
+        node.buffer = this.clickSound(this.click.accent ? this.click.accent(k) : k % beats === 0); // bars can change their number of beats
         node.connect(this.clickGain);
-        node.start(t0 + this.latency + (k * beat - from) / rate); // the click skips the stretcher, so add its delay here
+        node.start(t0 + this.latency + (at(k) - from) / rate); // the click skips the stretcher, so add its delay here
         nodes.push({ node });
       }
     }

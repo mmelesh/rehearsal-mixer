@@ -119,8 +119,12 @@ class Page {
   get bar() { return this.beat * this.song.beats; }
   get musicStart() { return countIn(this.song).musicStart; }
   /** For listening one bar of count-in is enough. The whole of it is played for recording, or while there is nothing else. */
-  setHome() { engine.planned = this.chords?.planBars ? this.musicStart + this.chords.planBars * this.bar : 0; engine.home = this.song.tracks.length ? Math.max(0, this.musicStart - this.bar) : 0; }
-  get span() { return Math.max(engine.length, this.musicStart + Math.max(8, this.chords?.planBars || 0) * this.bar); }
+  /** Song time of a bar of the music, which may have a fraction: bars can have other numbers of beats. */
+  timeOf(pos) { return this.chords.grid.timeOf(pos); }
+  /** The whole bars around two song times, for loops. */
+  wholeBars(a, b) { return this.chords.grid.around(a, b); }
+  setHome() { engine.planned = this.chords?.planBars ? this.timeOf(this.chords.planBars) : 0; engine.home = this.song.tracks.length ? Math.max(0, this.musicStart - this.bar) : 0; }
+  get span() { return Math.max(engine.length, this.chords ? this.timeOf(Math.max(8, this.chords.planBars)) : this.musicStart + 8 * this.bar); }
   ch(key) { return this.mix.channels[key] ??= newChannel(true); }
   chosen(g) { const v = this.ch(g.key).version; return g.versions.find(t => t.id === v) || g.versions[0]; }
   remember() { localStorage.setItem(this.mixKey, JSON.stringify(this.mix)); }
@@ -150,6 +154,7 @@ class Page {
     this.cue = this.cueScreen();
     this.chords = new ChordsPanel(this);
     this.timeline.attach(this.chords.stripWave, { tap: false });
+    engine.setMap(this.chords.tempo);
     this.root.replaceChildren(
       h('header.top', h('button.quiet', { onclick: () => go(set ? { set: set.id } : {}) }, set ? `← ${set.name}` : '← Songs'), h('span.grow', ''), near(-1) || '', near(1) || ''),
       h('div.songhead', h('h1', song.title), h('span.dim.grow.num', [tidyKey(song.key), `${song.bpm} BPM`].filter(Boolean).join(' · ')), h('button', { onclick: () => editSong(song) }, 'Details'), h('button.primary', { onclick: () => this.upload() }, 'Add track')),
@@ -265,7 +270,7 @@ class Page {
     if (!this.song.countBars && this.mix.click === 'count') this.mix.click = 'off';
     engine.setMaster(this.mix.master);
     engine.setClickVolume(this.mix.clickVolume);
-    const next = { mode: this.mix.click, bpm: this.song.bpm, beats: this.song.beats, countBars: this.song.countBars };
+    const next = { mode: this.mix.click, bpm: this.song.bpm, beats: this.song.beats, countBars: this.song.countBars, accent: this.chords.grid.downbeat };
     if (Object.keys(next).some(k => engine.click[k] !== next[k])) engine.setClick(next);
     this.setTempo(this.tempo, false);
     this.setTranspose(this.transpose, false);
@@ -409,8 +414,9 @@ class Page {
     this.placeHeads();
     this.paintCue();
     this.chords.update(engine.now(), engine.playing);
-    const t = engine.now(), beatNo = Math.floor(t / this.beat + 1e-3), bar = Math.floor(beatNo / this.song.beats) - this.song.countBars + 1;
-    const a = clock(t), b = bar < 1 ? 'Count-in' : `Bar ${bar}, beat ${beatNo % this.song.beats + 1}`;
+    const t = engine.now(), beatNo = Math.floor(t / this.beat + 1e-3), pos = this.chords.grid.posOf(t) + 1e-4, bar = t < this.musicStart - 1e-4 ? 0 : Math.floor(pos) + 1, beatInBar = Math.floor((pos - Math.floor(pos)) * this.chords.grid.beatsAt(pos) + 1e-3) + 1;
+    const now = this.chords.tempo.empty ? '' : `, ${Math.round(this.chords.tempo.tempoAt(t) * this.heardTempo / this.song.bpm)} BPM`; // with tempo marks: what is played right now
+    const a = clock(t), b = bar < 1 ? `Count-in${now}` : `Bar ${bar}, beat ${beatInBar}${now}`;
     if (this.clockText.textContent !== a) this.clockText.textContent = a;
     if (this.barText.textContent !== b) this.barText.textContent = b;
   }
@@ -442,8 +448,7 @@ class Page {
   }
   paintWaves() {
     if (page !== this) return;
-    const { bar, musicStart } = this;
-    this.miniSlot.replaceChildren(this.timeline.overview((this.chords.harmony?.blocks || []).map(b => ({ at: musicStart + b.at * bar, length: b.length * bar, color: this.chords.colorOf(b) }))));
+    this.miniSlot.replaceChildren(this.timeline.overview((this.chords.harmony?.blocks || []).map(b => ({ at: this.timeOf(b.at), length: this.timeOf(b.at + b.length) - this.timeOf(b.at), color: this.chords.colorOf(b) }))));
     this.miniSlot.hidden = this.timeline.last === 0;
     this.chords.placeStrip(this.timeline.seconds);
     this.timeline.repaint();
@@ -466,8 +471,8 @@ class Page {
     for (const [key, v] of this.views) {
       const c = engine.channels.get(key), box = sizeCanvas(v.canvas);
       if (!c || !this.ch(key).on) continue;
-      const at = t => (t - c.offset) * c.speed + c.delay; // song time to the time in the recording
-      drawWave(box, c.buffer, at(from), at(from + seconds), cssColor(v.color), at(c.cut));
+      const at = t => (engine.map.toReal(t) - c.offset) * c.speed + c.delay; // song time to the time in the recording
+      drawWave(box, c.buffer, from, from + seconds, cssColor(v.color), (c.cut - c.offset) * c.speed + c.delay, at);
     }
   }
   paintRuler(from, seconds) {
@@ -494,8 +499,11 @@ class Page {
     while (size(this.bar * every) < 34 * dpr) every *= 2;
     c.font = `600 ${14 * dpr}px "Sofia Sans Condensed", sans-serif`;
     c.textBaseline = 'middle';
-    for (let k = Math.max(0, Math.floor(from / this.bar)); k * this.bar < Math.min(this.span, from + seconds); k++) {
-      const no = k - this.song.countBars, main = no >= 0 && no % every === 0, at = Math.round(x(k * this.bar));
+    // Count-in bars have the beats of the song; the bars of the music can have others.
+    const barAt = k => k < this.song.countBars ? k * this.bar : this.timeOf(k - this.song.countBars), end = Math.min(this.span, from + seconds);
+    for (let k = Math.max(0, Math.floor(from / this.bar) - 1); barAt(k) < end; k++) {
+      if (barAt(k + 1) < from) continue;
+      const no = k - this.song.countBars, main = no >= 0 && no % every === 0, at = Math.round(x(barAt(k)));
       c.fillStyle = main ? '#a3adb4' : '#59626a';
       if (main || size(this.bar) > 5 * dpr) c.fillRect(at, main ? 0 : height * 0.65, dpr, height);
       if (main) c.fillText(no + 1, at + 5 * dpr, height / 2);

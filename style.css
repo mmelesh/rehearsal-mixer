@@ -114,6 +114,8 @@ dialog.wide { width: min(1000px, calc(100vw - 16px)); } dialog form, dialog .bod
 .form .bar.many { font-size: 18px; justify-content: space-around; } .form .bar.from { border-left: 5px double var(--ink); } .form .bar.to { border-right: 5px double var(--ink); } .form .bar.lit { background: var(--yellow); color: #171300; } .form .bar.lit * { color: inherit; }
 .form .mark { position: absolute; top: 2px; left: 6px; font-size: 13px; line-height: 1; color: var(--yellow); } .form .mark.ending { left: auto; right: 5px; color: var(--dim); } .form small { position: absolute; bottom: 1px; left: 8px; font-size: 12px; }
 
+.form .bar:has(.marks > *) { padding-top: 24px; } .form .bar .marks { position: absolute; top: 3px; right: 4px; display: flex; gap: 4px; align-items: center; } .form .bar .metermark { padding: 0 5px; border: 1px solid var(--cyan); border-radius: 4px; color: var(--cyan); font: 700 14px/1.3 var(--cond); }
+.form .bar .tempomark { padding: 0 5px; border-radius: 4px; background: var(--magenta); color: #0d0f10; font: 700 14px/1.35 var(--cond); } .form .bar .tempomark.ramp { background: none; color: var(--magenta); font-weight: 600; }
 .form .bar.edited { box-shadow: inset 0 -3px var(--cyan); } .form.fixing .bar { outline: 1px dashed #59626a; outline-offset: -2px; } button[aria-pressed=true] { border-color: var(--cyan); }
 .look { display: flex; gap: 22px; min-height: 48px; font-size: 38px; align-items: center; } .warn { color: var(--yellow); }
 .note { --c: var(--white); background: var(--c); color: #0d0f10; border-radius: 5px; padding: 3px 10px; font: 700 22px/1.2 var(--cond); } .note[hidden] { display: none; } .now .note { align-self: center; } .soon { color: var(--yellow); font: 600 19px var(--cond); }

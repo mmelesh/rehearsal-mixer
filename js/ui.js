@@ -92,16 +92,20 @@ export function sizeCanvas(canvas) {
   return { c, w, h: height, dpr };
 }
 
-/** Draws the part of `buffer` between audio times a and b across the whole canvas. */
-export function drawWave({ c, w, h: height }, buffer, a, b, color, mutedUntil = -Infinity) {
-  const o = overview(buffer), d = buffer.getChannelData(0), perPx = (b - a) * o.rate / w, mid = height / 2;
+/**
+ * Draws the part of `buffer` between a and b across the whole canvas. at(t) turns a and b into times of the recording,
+ * which need not be even: with a tempo map a bar can take more or less of the recording. mutedUntil is a time of the recording.
+ */
+export function drawWave({ c, w, h: height }, buffer, a, b, color, mutedUntil = -Infinity, at = t => t) {
+  const o = overview(buffer), d = buffer.getChannelData(0), mid = height / 2;
+  let next = at(a);
   for (let x = 0; x < w; x++) {
-    const s = a * o.rate + x * perPx, e = s + perPx;
+    const from = next, s = from * o.rate, e = (next = at(a + (x + 1) / w * (b - a))) * o.rate, perPx = e - s;
     let lo = 0, hi = 0;
     if (e < 0 || s >= d.length) continue;
     if (perPx >= o.step) for (let i = Math.max(0, Math.floor(s / o.step)); i <= e / o.step && i < o.lo.length; i++) { lo = Math.min(lo, o.lo[i]); hi = Math.max(hi, o.hi[i]); }
     else for (let i = Math.max(0, Math.floor(s)); i <= e && i < d.length; i++) { lo = Math.min(lo, d[i]); hi = Math.max(hi, d[i]); }
-    c.fillStyle = a + (x / w) * (b - a) < mutedUntil ? '#59626a' : color;
+    c.fillStyle = from < mutedUntil ? '#59626a' : color;
     c.fillRect(x, mid - hi * mid * 0.95, 1, Math.max(1, (hi - lo) * mid * 0.95));
   }
 }
