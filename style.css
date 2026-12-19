@@ -196,9 +196,6 @@ body:has(#update) #toast { bottom: calc(92px + env(safe-area-inset-bottom)); }
 .arrrows { display: grid; gap: 8px; } .arrrow { display: grid; grid-template-columns: minmax(120px, 1fr) 80px 104px 60px 36px; gap: 10px; align-items: center; } .arrrow.current input { border-color: var(--cyan); } .arrrow .chip { justify-self: start; } .arrrow .del { font-size: 22px; padding: 0 8px; }
 @media (max-width: 560px) { .arrpick { flex: 1 0 100%; } .arrpick select { flex: 1; min-width: 0; max-width: none; } .arrrow { grid-template-columns: 1fr auto auto; } .arrrow input { grid-column: 1 / -1; } }
 
-/* what is new */
-.news { margin: 4px 0 22px; } .news h2 { margin-bottom: 10px; } .newslist { display: grid; gap: 6px; }
-.newsitem { --c: var(--white); display: grid; grid-template-columns: 1fr auto auto; gap: 4px 14px; align-items: baseline; width: 100%; text-align: left; padding: 9px 12px; border: 0; border-left: 4px solid var(--c); border-radius: 0 6px 6px 0; background: var(--panel); font-weight: 400; white-space: normal; }
-.newsitem:hover { background: var(--raised); } .newsitem b { color: var(--c); font-weight: 700; } .newsitem .song { font-weight: 650; }
-.news.old .newsitem { opacity: .62; } .newmark { margin-left: 8px; padding: 0 6px; border-radius: 3px; background: var(--yellow); color: #171300; font: 700 12px/1.5 var(--cond); vertical-align: 2px; text-transform: uppercase; }
-@media (max-width: 560px) { .newsitem { grid-template-columns: 1fr auto; } .newsitem .text { grid-column: 1 / -1; } }
+/* stickers on the songs: what the others did lately */
+.stickers { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; } .sticker { --c: var(--white); padding: 1px 8px; border: 1px solid var(--c); border-radius: 4px; color: var(--c); font: 650 14px/1.4 var(--cond); white-space: nowrap; }
+.sticker.fresh { background: var(--c); color: #0d0f10; } .item button.open:hover .sticker { filter: brightness(1.12); }

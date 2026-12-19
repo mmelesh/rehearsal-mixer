@@ -71,59 +71,61 @@ function whoPage() {
 
 // ---- songs ----
 function songsTab() {
-  const songs = [...S.db.songs].sort((a, b) => a.title.localeCompare(b.title)), since = newsSince(), fresh = news(since);
-  const recent = fresh.length ? [] : news(new Date(Date.now() - 7 * 864e5).toISOString()).slice(0, 3), changed = new Set(fresh.map(n => n.song.id));
+  const songs = [...S.db.songs].sort((a, b) => a.title.localeCompare(b.title)), since = newsSince();
   return h('main', h('div.row', h('h1.grow', 'Songs'), h('button.primary', { onclick: () => songDialog() }, 'New song')),
-    (fresh.length > 0 || recent.length > 0) && h('section.news' + (fresh.length ? '' : '.old'), h('h2', fresh.length ? 'What’s new' : 'Lately'), h('div.newslist', (fresh.length ? fresh : recent).slice(0, 8).map(newsItem)),
-      fresh.length > 8 && h('p.dim.small', `And ${fresh.length - 8} more.`)),
-    songs.length ? h('div.list', songs.map(s => songRow(s, () => go({ song: s.id }), null, null, changed.has(s.id)))) : h('div.empty', h('p', 'No songs yet. Add one and set its tempo. Then everybody can record a part for it.')));
+    songs.length ? h('div.list', songs.map(s => songRow(s, () => go({ song: s.id }), null, null, stickersOf(s, since)))) : h('div.empty', h('p', 'No songs yet. Add one and set its tempo. Then everybody can record a part for it.')));
 }
-function songRow(s, open, before, after, fresh = false) {
+function songRow(s, open, before, after, stickers = []) {
   const players = [...new Set(s.tracks.map(t => t.memberId))].map(member);
   const facts = [s.key, `${s.bpm} BPM`, s.beats !== 4 && `${s.beats} beats in a bar`, s.arrangements.length > 1 && `${s.arrangements.length} arrangements`, !s.tracks.length && 'no tracks yet'].filter(Boolean).join(' · ');
-  return h('div.item', before, h('button.open', { onclick: open }, h('span.name', s.title, fresh && h('span.newmark', 'new')), h('span.dim.small.num', facts)),
-    h('span.who', players.map(m => h('span', { color: m.color }, m.name))), after);
+  return h('div.item', before, h('button.open', { onclick: open }, h('span.name', s.title), h('span.dim.small.num', facts),
+    stickers.length > 0 && h('span.stickers', stickers.slice(0, 5).map(x => sticker(s, x)), stickers.length > 5 && h('span.dim.small', `+${stickers.length - 5}`))),
+  h('span.who', players.map(m => h('span', { color: m.color }, m.name))), after);
 }
 
-// ---- what is new: what the others did since this person last opened the Songs page ----
+// ---- stickers on the songs: what the others did lately. What came after this person's last visit is filled in. ----
+const WEEK = 7 * 864e5;
 let newsFrom = null, newsWho = null;
-/** The moment of the last visit. It stays put while the page is open, so the news do not vanish at the next redraw. */
+/** The moment of the last visit. It stays put while the page is open, so the stickers do not fade at the next redraw. */
 function newsSince() {
   if (newsWho !== S.me || !newsFrom) {
     newsWho = S.me;
-    newsFrom = localStorage.getItem(`mixer.seen.${S.me}`) || new Date(Date.now() - 7 * 864e5).toISOString();
+    newsFrom = localStorage.getItem(`mixer.seen.${S.me}`) || new Date(Date.now() - WEEK).toISOString();
   }
   localStorage.setItem(`mixer.seen.${S.me}`, new Date().toISOString());
   return newsFrom;
 }
-/** What others did after `since`, one item per song and person, newest first. */
-function news(since) {
-  const items = new Map();
-  const add = (song, at, by, text, arrangementId) => {
-    if (!at || at <= since || (by && by === S.me)) return;
-    const key = `${song.id}|${by || ''}`, item = items.get(key) || items.set(key, { song, by, at, texts: [] }).get(key);
-    if (!item.texts.includes(text)) item.texts.push(text);
-    if (at >= item.at) item.at = at;
-    if (arrangementId && (!item.arrangementId || at >= item.arrangementAt)) Object.assign(item, { arrangementId, arrangementAt: at });
+const LABELS = { song: () => 'New song', track: n => n > 1 ? `${n} new tracks` : 'New track', arrangement: n => n > 1 ? `${n} new arrangements` : 'New arrangement',
+  changed: () => 'Arrangement changed', lyrics: () => 'Lyrics changed', mix: n => n > 1 ? `${n} new mixes` : 'New mix' };
+/** What the others did with one song in the last week, or since the last visit if that was longer ago: one sticker per kind and person. */
+function stickersOf(s, since) {
+  const week = new Date(Date.now() - WEEK).toISOString(), from = since < week ? since : week, several = s.arrangements.length > 1, groups = new Map();
+  const add = (kind, at, by, detail, arrangementId) => {
+    if (!at || at <= from || (by && by === S.me)) return;
+    const key = `${kind}|${by || ''}`, g = groups.get(key) || groups.set(key, { kind, by, at, n: 0, details: [] }).get(key);
+    g.n++;
+    g.details.push(detail);
+    if (at >= g.at) { g.at = at; if (arrangementId) g.arrangementId = arrangementId; }
   };
-  for (const s of S.db.songs) {
-    const several = s.arrangements.length > 1, events = [];
-    events.push([s.createdAt, s.createdBy, 'added a new song']);
-    s.arrangements.forEach((a, i) => {
-      if (i > 0) events.push([a.createdAt, a.createdBy, `made a new arrangement “${a.name}”`, a.id]);
-      if (a.changedAt && a.changedAt !== a.createdAt) events.push([a.changedAt, a.changedBy, several ? `changed the arrangement “${a.name}”` : 'changed the arrangement', several && a.id]);
-    });
-    if (s.lyricsAt) events.push([s.lyricsAt, s.lyricsBy, 'worked on the lyrics']);
-    for (const m of s.mixes) events.push([m.savedAt || m.createdAt, m.memberId, `saved the mix “${m.name}”`]);
-    for (const t of s.tracks) events.push([t.createdAt, t.memberId, `recorded ${t.part}, v${t.version}`]);
-    events.sort((a, b) => String(a[0]).localeCompare(String(b[0]))).forEach(e => add(s, ...e));
-  }
-  return [...items.values()].sort((a, b) => b.at.localeCompare(a.at));
+  add('song', s.createdAt, s.createdBy, s.title);
+  s.arrangements.forEach((a, i) => {
+    const made = i ? a.createdAt : s.createdAt, maker = i ? a.createdBy : s.createdBy;
+    if (i) add('arrangement', a.createdAt, a.createdBy, `“${a.name}”`, a.id);
+    // Building an arrangement right after making it is part of making it.
+    const building = made > from && a.changedBy === maker && new Date(a.changedAt) - new Date(made) < 864e5;
+    if (a.changedAt && a.changedAt !== a.createdAt && !building) add('changed', a.changedAt, a.changedBy, several ? `“${a.name}”` : 'The arrangement', several && a.id);
+  });
+  add('lyrics', s.lyricsAt, s.lyricsBy, 'The lyrics');
+  for (const m of s.mixes) add('mix', m.savedAt || m.createdAt, m.memberId, `“${m.name}”`, several && m.arrangementId);
+  for (const t of s.tracks) add('track', t.createdAt, t.memberId, `${t.part}, v${t.version}`);
+  return [...groups.values()].map(g => ({ ...g, fresh: g.at > since })).sort((a, b) => b.fresh - a.fresh || b.at.localeCompare(a.at));
 }
-function newsItem(n) {
-  const who = n.by && member(n.by);
-  return h('button.newsitem', { color: who?.color || 'white', onclick: () => { if (n.arrangementId && n.song.arrangements.some(a => a.id === n.arrangementId)) chooseArrangement(n.song, n.arrangementId); go({ song: n.song.id }); } },
-    h('span.text', who && h('b', who.name, ' '), n.texts.join(', ').replace(/^./, c => who ? c : c.toUpperCase())), h('span.song', n.song.title), h('span.dim.small.num', ago(n.at)));
+/** A press on a sticker of an arrangement opens that arrangement; the press goes on to the row and opens the song. */
+function sticker(s, x) {
+  const who = x.by && member(x.by);
+  return h('span.sticker' + (x.fresh ? '.fresh' : ''), { color: who?.color || 'white', title: `${x.details.join(', ')} · ${ago(x.at)}`,
+    onclick: () => { if (x.arrangementId && s.arrangements.some(a => a.id === x.arrangementId)) chooseArrangement(s, x.arrangementId); } },
+  LABELS[x.kind](x.n), who && ` · ${who.name}`);
 }
 function ago(iso) {
   const min = (Date.now() - new Date(iso)) / 60000;
