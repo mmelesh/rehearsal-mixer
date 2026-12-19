@@ -97,7 +97,10 @@ var ACTIONS = {
       s.beats = Math.round(num_(a.beats, 1, 12, 4));
       s.countBars = Math.round(num_(a.countBars, 0, 8, 4));
       s.click = ['all', 'count', 'off'].indexOf(a.click) >= 0 ? a.click : 'all';
-      if (isNew) { s.tracks = []; s.mixes = []; s.createdAt = now_(); }
+      if (isNew) {
+        s.tracks = []; s.mixes = []; s.createdAt = now_(); s.createdBy = by_(a);
+        s.arrangements = [newArrangement_('Arrangement 1', [], a)]; s.main = s.arrangements[0].id;
+      }
       // Every track knows the tempo it was played at, and its offset and cut are seconds at that tempo. So a new tempo of the song moves nothing.
       s.tracks.forEach(function (t) { if (!t.bpm) t.bpm = old.bpm || s.bpm; });
       if (!isNew && old.beats === s.beats && old.countBars !== s.countBars) {
@@ -154,11 +157,17 @@ var ACTIONS = {
     });
   },
 
-  /** The arrangement: which part of the chords, for how many bars, who leads, and a note. */
+  /**
+   * One arrangement: which part of the chords, for how many bars, who leads, and a note.
+   * With newName the plan becomes a new arrangement and the old one stays as it was.
+   * The page checks whether the tracks still fit other bars. A page from before arrangements cannot, so for it the bars and
+   * the tempo and meter marks of an arrangement with tracks stay as they are.
+   */
   savePlan: function (a) {
-    return change_(function (db) {
-      var s = find_(db.songs, a.songId, 'Song'), old = s.plan || [];
-      s.plan = (a.plan || []).slice(0, 200).map(function (b, i) {
+    var made;
+    var db = change_(function (db) {
+      var s = find_(db.songs, a.songId, 'Song'), r = arrangement_(s, a.arrangementId), old = r.plan || [];
+      var plan = (a.plan || []).slice(0, 200).map(function (b, i) {
         var p = { part: text_(b.part, 12), bars: num_(b.bars, 0.5, 400, 8), note: text_(b.note, 80), memberId: text_(b.memberId, 40), chords: text_(b.chords, 6000), key: text_(b.key, 20) };
         // A page that was opened before the app had lyrics does not send them: they stay with the same part.
         var lyrics = text_(b.lyrics === undefined && old[i] && old[i].note === p.note && old[i].bars === p.bars ? old[i].lyrics : b.lyrics, 6000);
@@ -170,19 +179,54 @@ var ACTIONS = {
         if (meters) p.meters = meters;
         return p;
       });
+      if (a.newName !== undefined) {
+        if (s.arrangements.length >= 30) throw fail_('bad_request', 'This song has too many arrangements. Delete one first.');
+        made = newArrangement_(text_(a.newName, 60, 'Name'), plan, a);
+        s.arrangements.push(made);
+        return;
+      }
+      if (!a.arrangementId && old.length && timing_(old) !== timing_(plan) && hasTracks_(s, r.id)) throw fail_('has_tracks', 'Tracks were recorded to this arrangement and would not fit the new bars. Save the change as a new arrangement.');
+      if (JSON.stringify(old) === JSON.stringify(plan)) return;
+      r.plan = plan;
+      r.changedAt = now_();
+      r.changedBy = by_(a);
+    });
+    return made ? { db: db, arrangementId: made.id } : db;
+  },
+
+  /** Renames an arrangement or makes it the main one, which opens for everybody who has not chosen another. */
+  saveArrangement: function (a) {
+    return change_(function (db) {
+      var s = find_(db.songs, a.songId, 'Song'), r = find_(s.arrangements, a.id, 'Arrangement');
+      if (a.name !== undefined) r.name = text_(a.name, 60, 'Name');
+      if (a.main) s.main = r.id;
+    });
+  },
+
+  /** Only an arrangement without tracks can go; its mixes go with it. */
+  deleteArrangement: function (a) {
+    return change_(function (db) {
+      var s = find_(db.songs, a.songId, 'Song'), r = find_(s.arrangements, a.id, 'Arrangement');
+      if (s.arrangements.length < 2) throw fail_('bad_request', 'A song keeps at least one arrangement.');
+      if (hasTracks_(s, r.id)) throw fail_('has_tracks', 'Tracks were recorded to this arrangement. Delete them first.');
+      s.arrangements.splice(s.arrangements.indexOf(r), 1);
+      s.mixes = s.mixes.filter(function (m) { return m.arrangementId !== r.id; });
+      if (s.main === r.id) s.main = s.arrangements[0].id;
     });
   },
 
   /** The words: the plain text, and the same words laid over the bars of every part of the arrangement. Either can be left out. */
   saveLyrics: function (a) {
     return change_(function (db) {
-      var s = find_(db.songs, a.songId, 'Song'), plan = s.plan || [], text = text_(a.text, 20000);
+      var s = find_(db.songs, a.songId, 'Song'), plan = arrangement_(s, a.arrangementId).plan, text = text_(a.text, 20000);
+      var before = JSON.stringify([s.lyrics, plan.map(function (p) { return p.lyrics; })]);
       if (a.parts && (a.parts.length !== plan.length || a.parts.some(function (p, i) { return Number(p.bars) !== plan[i].bars; }))) throw fail_('changed', 'Somebody has changed the arrangement. Open the song again and lay out the lyrics once more.');
       if (a.text !== undefined) { if (text) s.lyrics = text; else delete s.lyrics; }
       (a.parts || []).forEach(function (p, i) {
         var lyrics = text_(p.lyrics, 6000);
         if (lyrics) plan[i].lyrics = lyrics; else delete plan[i].lyrics;
       });
+      if (JSON.stringify([s.lyrics, plan.map(function (p) { return p.lyrics; })]) !== before) { s.lyricsAt = now_(); s.lyricsBy = by_(a); }
     });
   },
 
@@ -212,12 +256,13 @@ var ACTIONS = {
       var db = change_(function (db) {
         var s = find_(db.songs, a.songId, 'Song');
         var m = find_(db.members, a.memberId, 'Band member');
+        var r = arrangement_(s, a.arrangementId);
         var version = 1;
         s.tracks.forEach(function (t) {
           if (t.memberId === m.id && t.part === part) version = Math.max(version, t.version + 1);
         });
         s.tracks.push({
-          id: trackId, fileId: fileId, memberId: m.id, part: part, version: version,
+          id: trackId, fileId: fileId, arrangementId: r.id, memberId: m.id, part: part, version: version,
           notes: text_(a.notes, 500), duration: num_(a.duration, 0, 36000, 0),
           offset: num_(a.offset, -3600, 3600, 0), cut: num_(a.cut, 0, 3600, 0),
           shift: shift_(a.shift), fixed: !!a.fixed, bpm: num_(a.bpm, 15, 450, s.bpm),
@@ -260,10 +305,11 @@ var ACTIONS = {
       var s = find_(db.songs, a.songId, 'Song');
       var settings = JSON.stringify(a.settings || {});
       if (settings.length > 20000) throw fail_('bad_request', 'The mix is too big');
-      var name = text_(a.name, 60, 'Mix name');
-      var mix = s.mixes.filter(function (m) { return m.name === name && m.memberId === a.memberId; })[0];
-      if (!mix) { mix = { id: newId_(), name: name, memberId: text_(a.memberId, 40) }; s.mixes.push(mix); }
+      var name = text_(a.name, 60, 'Mix name'), r = arrangement_(s, a.arrangementId);
+      var mix = s.mixes.filter(function (m) { return m.name === name && m.memberId === a.memberId && m.arrangementId === r.id; })[0];
+      if (!mix) { mix = { id: newId_(), name: name, memberId: text_(a.memberId, 40), arrangementId: r.id, createdAt: now_() }; s.mixes.push(mix); }
       mix.settings = JSON.parse(settings);
+      mix.savedAt = now_();
     });
   },
 
@@ -295,8 +341,33 @@ var ACTIONS = {
 /* ---------- Database ---------- */
 
 function loadDb_() {
-  return JSON.parse(getContent_(PropertiesService.getScriptProperties().getProperty('DB_ID')).getContentText('UTF-8'));
+  return upgrade_(JSON.parse(getContent_(PropertiesService.getScriptProperties().getProperty('DB_ID')).getContentText('UTF-8')));
 }
+
+/** Songs from before arrangements: their one plan becomes the first arrangement, with all the tracks and mixes. */
+function upgrade_(db) {
+  db.songs.forEach(function (s) {
+    if (!s.arrangements) {
+      s.arrangements = [{ id: 'a1', name: 'Arrangement 1', plan: s.plan || [], createdAt: s.createdAt || '' }];
+      s.main = 'a1';
+      delete s.plan;
+    }
+    s.tracks.forEach(function (t) { if (!t.arrangementId) t.arrangementId = s.main; });
+    (s.mixes || []).forEach(function (m) { if (!m.arrangementId) m.arrangementId = s.main; });
+  });
+  return db;
+}
+
+/* ---------- Arrangements ---------- */
+
+/** The arrangement with this id, or the main one when the page did not say. */
+function arrangement_(s, id) { return find_(s.arrangements, id || s.main, 'Arrangement'); }
+function newArrangement_(name, plan, a) { return { id: newId_(), name: name, plan: plan, createdAt: now_(), createdBy: by_(a) }; }
+function hasTracks_(s, id) { return s.tracks.some(function (t) { return t.arrangementId === id; }); }
+/** What tracks depend on: the bars of every part and the tempo and meter marks in them. */
+function timing_(plan) { return plan.map(function (p) { return [p.bars, p.tempos || '', p.meters || ''].join('/'); }).join(';'); }
+/** Who made a change, for the news on the Songs page. */
+function by_(a) { return text_(a.by, 40); }
 
 /** Read, change and write under a lock, so two people saving at once do not erase each other's work. */
 function change_(fn) {

@@ -1,6 +1,6 @@
 import { h, toast, busy, dialog, ask, field, clock, shortDate, decibels, sizeCanvas, drawWave, cssColor } from './ui.js';
 import * as api from './api.js';
-import { S, save, member, bandName, instrumentsOf } from './store.js';
+import { S, save, member, bandName, instrumentsOf, arrangementOf, chooseArrangement } from './store.js';
 import { Engine } from './engine.js';
 import { importRecording, normalize, encodeMp3, mp3Delay, findClaps } from './audiofile.js';
 import { openAlign } from './align.js';
@@ -10,6 +10,7 @@ import { countIn, cueAt, placeByClaps, placeInSong } from './countin.js';
 import { exactMix, openMix, newChannel } from './mix.js';
 import { Metronome } from './metronome.js';
 import { MAX_SHIFT, keyAt, keyChoices, tidyKey } from './keys.js';
+import { fits } from './fit.js';
 
 let ctx, engine, page = null, go, editSong;
 const decoded = new Map(); // fileId -> Promise<AudioBuffer>, only for the open song
@@ -33,6 +34,38 @@ export function tempoClick(tempo) {
   return m;
 }
 
+/**
+ * A tempo field with a click: it sounds while the cursor is in the field and follows the number and the beats in a bar
+ * as they are typed. The button next to it stops and starts it. Call close() when the window closes.
+ */
+export function tempoField(bpm, beats, start, { label = 'Tempo, BPM', min = 30, max = 300, maxBeats = 12 } = {}) {
+  const now = { bpm: start.bpm, beats: start.beats };
+  const read = () => {
+    if (+bpm.value >= min && +bpm.value <= max) now.bpm = +bpm.value; // "1" and "12" on the way to "120" are not tempos yet
+    if (+beats.value >= 1 && +beats.value <= maxBeats) now.beats = Math.round(+beats.value);
+  };
+  let click = null;
+  const button = h('button.listen', { type: 'button' }), el = h('div.tempo', bpm, button);
+  const show = () => {
+    const on = !!click?.running;
+    button.textContent = on ? '■' : '▶\uFE0E';
+    button.setAttribute('aria-label', on ? 'Stop the click' : 'Hear the click');
+    button.classList.toggle('on', on);
+  };
+  const play = () => { read(); click ??= tempoClick(() => now); click.start(); show(); };
+  const stop = () => { click?.stop(); show(); };
+  bpm.addEventListener('focus', play);
+  for (const i of [bpm, beats]) {
+    i.addEventListener('input', read);
+    i.addEventListener('blur', e => { if (![bpm, beats, button].includes(e.relatedTarget)) stop(); });
+  }
+  button.addEventListener('mousedown', e => e.preventDefault()); // keep the cursor where it is, or leaving the field would stop the click first
+  button.addEventListener('click', () => click?.running ? stop() : play());
+  document.addEventListener('visibilitychange', stop);
+  show();
+  return { el: h('label.field', label, el), close: () => { document.removeEventListener('visibilitychange', stop); click?.close(); } };
+}
+
 /** Tracks grouped into mixer channels: one per person and part, newest version first. */
 function channelsOf(song) {
   const groups = new Map(), order = S.db.members.map(m => m.id);
@@ -49,7 +82,16 @@ function channelsOf(song) {
   return [...groups.values()].sort((a, b) => order.indexOf(a.member.id) - order.indexOf(b.member.id) || a.part.localeCompare(b.part));
 }
 
-export function openSong(root, song, set) { audio(); page = new Page(root, song, set); page.build(); }
+/**
+ * The song as one arrangement of it: its parts, its mixes and the tracks that fit its bars, also those recorded to another
+ * arrangement with the same bars as far as they play. allTracks are those of every arrangement.
+ */
+function viewOf(raw) {
+  const arrangement = arrangementOf(raw);
+  return { ...raw, arrangement, plan: arrangement.plan, tracks: raw.tracks.filter(t => fits(raw, t, arrangement.plan)), mixes: raw.mixes.filter(x => x.arrangementId === arrangement.id), allTracks: raw.tracks };
+}
+
+export function openSong(root, song, set) { audio(); page = new Page(root, viewOf(song), set); page.build(); }
 export function closeSong() {
   if (!page) return;
   page.close();
@@ -63,7 +105,14 @@ export function songUpdated() {
   if (!page) return false;
   const song = S.db.songs.find(s => s.id === page.song.id);
   if (!song) { toast('This song was deleted.', true); go({}); return true; }
-  page.song = song;
+  const view = viewOf(song);
+  if (view.arrangement.id !== page.song.arrangement.id) { // another arrangement: other tracks, so the page starts again
+    const { root, set } = page;
+    closeSong();
+    openSong(root, song, set && S.db.setlists.find(l => l.id === set.id));
+    return true;
+  }
+  page.song = view;
   if (!page.keyUnsaved) page.transpose = song.keys?.[S.me] || 0; // may have been changed on another device
   if (!page.tempoUnsaved) page.tempo = song.tempos?.[S.me] || null;
   page.set = page.set && S.db.setlists.find(l => l.id === page.set.id);
@@ -73,7 +122,9 @@ export function songUpdated() {
 
 class Page {
   constructor(root, song, set) {
-    Object.assign(this, { root, song, set, views: new Map(), mixKey: `mixer.mix.${song.id}` });
+    // The volumes on this device are kept for every arrangement; the first one has the key from before arrangements.
+    const first = song.arrangements[0].id === song.arrangement.id;
+    Object.assign(this, { root, song, set, views: new Map(), mixKey: `mixer.mix.${song.id}${first ? '' : `.${song.arrangement.id}`}` });
     let saved = {};
     try { saved = JSON.parse(localStorage.getItem(this.mixKey)) || {}; } catch { /* broken settings: start fresh */ }
     this.mix = { ...DEFAULT_MIX, click: song.click, channels: {}, ...saved };
@@ -157,11 +208,11 @@ class Page {
     engine.setMap(this.chords.tempo);
     this.root.replaceChildren(
       h('header.top', h('button.quiet', { onclick: () => go(set ? { set: set.id } : {}) }, set ? `← ${set.name}` : '← Songs'), h('span.grow', ''), near(-1) || '', near(1) || ''),
-      h('div.songhead', h('h1', song.title), h('span.dim.grow.num', [tidyKey(song.key), `${song.bpm} BPM`].filter(Boolean).join(' · ')), h('button', { onclick: () => editSong(song) }, 'Details'), h('button.primary', { onclick: () => this.upload() }, 'Add track')),
+      h('div.songhead', h('h1', song.title), h('span.dim.grow.num', [tidyKey(song.key), `${song.bpm} BPM`].filter(Boolean).join(' · ')), this.arrangementPick(), h('button', { onclick: () => editSong(song) }, 'Details'), h('button.primary', { onclick: () => this.upload() }, 'Add track')),
       h('div.transport', this.playBtn, h('button', { onclick: () => this.seek(engine.home), title: 'Back to the beginning' }, 'Start'), h('div.clock', this.clockText, this.barText),
         h('div.speed', { onpointerdown: () => this.tempoHint() }, h('span.dim', 'Tempo'), this.rateInput, h('div.seg', this.tempoDown, this.tempoUp), h('div.tempo-now', this.tempoText, this.tempoBack)), h('div.key', h('span.dim', 'Key'), h('div.seg', this.keyDown, this.keyList, this.keyUp)), this.loopBtns),
       this.chords.line, this.chords.lyrics.line,
-      h('div.desk', ruler, this.chords.strip, this.clickRow(), this.groups.map(g => this.channelRow(g)), !this.groups.length && h('div.empty', h('p', 'No tracks yet. Record your part to the click, then press Add track.')), this.masterRow()),
+      h('div.desk', ruler, this.chords.strip, this.clickRow(), this.groups.map(g => this.channelRow(g)), !this.groups.length && h('div.empty', h('p', this.noTracks())), this.masterRow()),
       this.chords.section,
       h('div.cols', this.howTo(), h('section', h('h2', 'Saved mixes'), this.mixList()), song.notes && h('section', h('h2', 'Notes'), h('p.notes', song.notes))), this.cue, this.chords.big);
     this.resize.observe(ruler);
@@ -169,6 +220,20 @@ class Page {
     this.load();
     this.paintTransport();
     this.paintWaves();
+  }
+  /** With several arrangements: which one this person plays. Every arrangement has its own tracks and mixes. */
+  arrangementPick() {
+    const { song } = this;
+    if (song.arrangements.length < 2) return '';
+    const count = a => song.allTracks.filter(t => fits(song, t, a.plan)).length;
+    const pick = h('select', { 'aria-label': 'Arrangement', value: song.arrangement.id, onchange: () => { chooseArrangement(song, pick.value); songUpdated(); } },
+      song.arrangements.map(a => h('option', { value: a.id }, [a.name, a.id === song.main && 'main', `${count(a) || 'no'} ${count(a) === 1 ? 'track' : 'tracks'}`].filter(Boolean).join(' · '))));
+    return h('label.arrpick', h('span.dim', 'Arrangement'), pick);
+  }
+  noTracks() {
+    const { song } = this, other = song.allTracks.length;
+    if (!other) return 'No tracks yet. Record your part to the click, then press Add track.';
+    return `No tracks for “${song.arrangement.name}” yet: the tracks of the other arrangements do not fit its bars or its tempo. Record your part to the click, then press Add track.`;
   }
   ruler() {
     const { timeline } = this;
@@ -240,7 +305,7 @@ class Page {
     const name = h('input', { required: true, maxLength: 60, placeholder: `Without ${instrumentsOf(member(S.me))[0]?.toLowerCase() || 'me'}` }), btn = h('button.primary', 'Save mix');
     const d = dialog(h('form', { onsubmit: async e => {
       e.preventDefault();
-      if (await busy(btn, 'Saving…', () => save('saveMix', { songId: this.song.id, memberId: S.me, name: name.value, settings: exactMix(this.mix, this.groups, g => this.chosen(g)) }))) { d.close(); songUpdated(); }
+      if (await busy(btn, 'Saving…', () => save('saveMix', { songId: this.song.id, arrangementId: this.song.arrangement.id, memberId: S.me, name: name.value, settings: exactMix(this.mix, this.groups, g => this.chosen(g)) }))) { d.close(); songUpdated(); }
     } }, h('h2', 'Save this mix'), field('Name', name), h('div.end', h('button', { type: 'button', onclick: () => d.close() }, 'Cancel'), btn)));
   }
   howTo() {
@@ -532,6 +597,7 @@ class Page {
       if (await busy(b, 'Deleting…', () => save('deleteTrack', { songId: this.song.id, id: t.id }))) { d.close(); songUpdated(); }
     };
     const key = this.keySelect(t.shift || 0), fixed = h('input', { type: 'checkbox', checked: !!t.fixed }), was = t.bpm || this.song.bpm, tempo = this.tempoInput(was);
+
     const btn = h('button.primary', { onclick: async () => {
       const bpm = tempo.read();
       if (!bpm) return;
@@ -539,7 +605,8 @@ class Page {
       const a = placeByClaps({ ...this.song, bpm: was }, 0), b = placeByClaps({ ...this.song, bpm }, 0), place = bpm === was ? {} : { bpm, offset: t.offset + b.offset - a.offset, cut: t.cut ? Math.max(0, t.cut + b.cut - a.cut) : 0 };
       if (await busy(btn, 'Saving…', () => save('saveTrack', { songId: this.song.id, id: t.id, notes: notes.value, shift: +key.value, fixed: fixed.checked, ...place }))) { d.close(); songUpdated(); }
     } }, 'Save');
-    const d = dialog(h('div.body', h('h2', title), h('p.dim', `Added ${shortDate(t.createdAt)}, ${clock(t.duration)} long`),
+    const from = this.song.arrangements.length > 1 && t.arrangementId !== this.song.arrangement.id && this.song.arrangements.find(a => a.id === t.arrangementId);
+    const d = dialog(h('div.body', h('h2', title), h('p.dim', `Added ${shortDate(t.createdAt)}, ${clock(t.duration)} long`, from ? `. Recorded to “${from.name}”, whose bars are the same as far as it plays.` : ''),
       h('div.row', h('button', { onclick: () => { d.close(); this.align(t.id); } }, 'Line up with the others'), h('button', { onclick: download }, 'Download MP3')), h('div.two', field('Recorded in', key), field('Recorded at, BPM', tempo.input)), tempo.hint, this.fixedCheck(fixed), field('Note', notes),
       h('div.end', h('button.quiet.danger.left', { onclick: e => remove(e.currentTarget) }, 'Delete track'), h('button', { onclick: () => d.close() }, 'Close'), btn)));
   }
@@ -576,7 +643,7 @@ class Page {
       const mp3 = await encodeMp3(rec.channels, p => { bar.value = p; });
       bar.removeAttribute('value');
       stage.textContent = 'Saving to Google Drive…';
-      const r = await save('addTrack', { songId: song.id, memberId: who.value, part: part.value, notes: notes.value, stereo: stereo.checked, shift: +key.value, fixed: fixed.checked, duration: rec.duration, bpm, offset, cut, data: await api.blobToBase64(mp3) });
+      const r = await save('addTrack', { songId: song.id, arrangementId: song.arrangement.id, memberId: who.value, part: part.value, notes: notes.value, stereo: stereo.checked, shift: +key.value, fixed: fixed.checked, duration: rec.duration, bpm, offset, cut, data: await api.blobToBase64(mp3) });
       await api.rememberAudio(r.fileId, mp3);
       d.close();
       if (page !== this) return toast('Track added');

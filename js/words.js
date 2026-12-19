@@ -122,7 +122,7 @@ export class LyricsPanel {
   /** text: undefined leaves the plain text alone. */
   store(words, text) {
     const lyrics = writeWords(words, this.counts);
-    return save('saveLyrics', { songId: this.page.song.id, text, parts: this.blocks.map((b, i) => ({ bars: b.bars, lyrics: lyrics[i] })) });
+    return save('saveLyrics', { songId: this.page.song.id, arrangementId: this.page.song.arrangement.id, text, parts: this.blocks.map((b, i) => ({ bars: b.bars, lyrics: lyrics[i] })) });
   }
 
   // ---- laying the words over the bars ----

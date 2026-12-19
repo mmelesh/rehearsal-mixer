@@ -1,10 +1,10 @@
 import { h, $, toast, busy, dialog, ask, field, copy, shortDate, COLORS } from './ui.js';
 import * as api from './api.js';
-import { S, APP, bandName, member, instrumentsOf, save } from './store.js';
+import { S, APP, bandName, member, instrumentsOf, save, chooseArrangement } from './store.js';
 import { MAJOR_KEYS, MINOR_KEYS, keyDistance, parseKey, tidyKey } from './keys.js';
 import { watchForUpdates } from './update.js';
 import { DEFAULT_BARS } from './countin.js';
-import { openSong, closeSong, songUpdated, onSongEvents, tempoClick } from './song.js';
+import { openSong, closeSong, songUpdated, onSongEvents, tempoField } from './song.js';
 
 const app = $('#app');
 onSongEvents({ go, editSong: songDialog });
@@ -71,15 +71,63 @@ function whoPage() {
 
 // ---- songs ----
 function songsTab() {
-  const songs = [...S.db.songs].sort((a, b) => a.title.localeCompare(b.title));
+  const songs = [...S.db.songs].sort((a, b) => a.title.localeCompare(b.title)), since = newsSince(), fresh = news(since);
+  const recent = fresh.length ? [] : news(new Date(Date.now() - 7 * 864e5).toISOString()).slice(0, 3), changed = new Set(fresh.map(n => n.song.id));
   return h('main', h('div.row', h('h1.grow', 'Songs'), h('button.primary', { onclick: () => songDialog() }, 'New song')),
-    songs.length ? h('div.list', songs.map(s => songRow(s, () => go({ song: s.id })))) : h('div.empty', h('p', 'No songs yet. Add one and set its tempo. Then everybody can record a part for it.')));
+    (fresh.length > 0 || recent.length > 0) && h('section.news' + (fresh.length ? '' : '.old'), h('h2', fresh.length ? 'What’s new' : 'Lately'), h('div.newslist', (fresh.length ? fresh : recent).slice(0, 8).map(newsItem)),
+      fresh.length > 8 && h('p.dim.small', `And ${fresh.length - 8} more.`)),
+    songs.length ? h('div.list', songs.map(s => songRow(s, () => go({ song: s.id }), null, null, changed.has(s.id)))) : h('div.empty', h('p', 'No songs yet. Add one and set its tempo. Then everybody can record a part for it.')));
 }
-function songRow(s, open, before, after) {
+function songRow(s, open, before, after, fresh = false) {
   const players = [...new Set(s.tracks.map(t => t.memberId))].map(member);
-  const facts = [s.key, `${s.bpm} BPM`, s.beats !== 4 && `${s.beats} beats in a bar`, !s.tracks.length && 'no tracks yet'].filter(Boolean).join(' · ');
-  return h('div.item', before, h('button.open', { onclick: open }, h('span.name', s.title), h('span.dim.small.num', facts)),
+  const facts = [s.key, `${s.bpm} BPM`, s.beats !== 4 && `${s.beats} beats in a bar`, s.arrangements.length > 1 && `${s.arrangements.length} arrangements`, !s.tracks.length && 'no tracks yet'].filter(Boolean).join(' · ');
+  return h('div.item', before, h('button.open', { onclick: open }, h('span.name', s.title, fresh && h('span.newmark', 'new')), h('span.dim.small.num', facts)),
     h('span.who', players.map(m => h('span', { color: m.color }, m.name))), after);
+}
+
+// ---- what is new: what the others did since this person last opened the Songs page ----
+let newsFrom = null, newsWho = null;
+/** The moment of the last visit. It stays put while the page is open, so the news do not vanish at the next redraw. */
+function newsSince() {
+  if (newsWho !== S.me || !newsFrom) {
+    newsWho = S.me;
+    newsFrom = localStorage.getItem(`mixer.seen.${S.me}`) || new Date(Date.now() - 7 * 864e5).toISOString();
+  }
+  localStorage.setItem(`mixer.seen.${S.me}`, new Date().toISOString());
+  return newsFrom;
+}
+/** What others did after `since`, one item per song and person, newest first. */
+function news(since) {
+  const items = new Map();
+  const add = (song, at, by, text, arrangementId) => {
+    if (!at || at <= since || (by && by === S.me)) return;
+    const key = `${song.id}|${by || ''}`, item = items.get(key) || items.set(key, { song, by, at, texts: [] }).get(key);
+    if (!item.texts.includes(text)) item.texts.push(text);
+    if (at >= item.at) item.at = at;
+    if (arrangementId && (!item.arrangementId || at >= item.arrangementAt)) Object.assign(item, { arrangementId, arrangementAt: at });
+  };
+  for (const s of S.db.songs) {
+    const several = s.arrangements.length > 1, events = [];
+    events.push([s.createdAt, s.createdBy, 'added a new song']);
+    s.arrangements.forEach((a, i) => {
+      if (i > 0) events.push([a.createdAt, a.createdBy, `made a new arrangement “${a.name}”`, a.id]);
+      if (a.changedAt && a.changedAt !== a.createdAt) events.push([a.changedAt, a.changedBy, several ? `changed the arrangement “${a.name}”` : 'changed the arrangement', several && a.id]);
+    });
+    if (s.lyricsAt) events.push([s.lyricsAt, s.lyricsBy, 'worked on the lyrics']);
+    for (const m of s.mixes) events.push([m.savedAt || m.createdAt, m.memberId, `saved the mix “${m.name}”`]);
+    for (const t of s.tracks) events.push([t.createdAt, t.memberId, `recorded ${t.part}, v${t.version}`]);
+    events.sort((a, b) => String(a[0]).localeCompare(String(b[0]))).forEach(e => add(s, ...e));
+  }
+  return [...items.values()].sort((a, b) => b.at.localeCompare(a.at));
+}
+function newsItem(n) {
+  const who = n.by && member(n.by);
+  return h('button.newsitem', { color: who?.color || 'white', onclick: () => { if (n.arrangementId && n.song.arrangements.some(a => a.id === n.arrangementId)) chooseArrangement(n.song, n.arrangementId); go({ song: n.song.id }); } },
+    h('span.text', who && h('b', who.name, ' '), n.texts.join(', ').replace(/^./, c => who ? c : c.toUpperCase())), h('span.song', n.song.title), h('span.dim.small.num', ago(n.at)));
+}
+function ago(iso) {
+  const min = (Date.now() - new Date(iso)) / 60000;
+  return min < 2 ? 'just now' : min < 60 ? `${Math.round(min)} min ago` : min < 24 * 60 ? `${Math.round(min / 60)} h ago` : min < 48 * 60 ? 'yesterday' : min < 7 * 24 * 60 ? `${Math.round(min / 60 / 24)} days ago` : shortDate(iso);
 }
 function songDialog(song) {
   const s = song || { title: '', key: '', notes: '', bpm: 100, beats: 4, countBars: DEFAULT_BARS, click: 'all' };
@@ -93,10 +141,11 @@ function songDialog(song) {
   const d = dialog(h('form', { onsubmit: async e => {
     e.preventDefault();
     // The tracks follow another tempo and another count-in, but not another number of beats.
-    if (song?.tracks.length && +f.beats.value !== s.beats && !await ask('Change the beats in a bar?', `The tracks were recorded with ${s.beats} beats in a bar. They will not fit the new bars and the new count-in.`, 'Change it')) return;
+    const tracks = song ? (song.allTracks || song.tracks).length : 0;
+    if (tracks && +f.beats.value !== s.beats && !await ask('Change the beats in a bar?', `The tracks were recorded with ${s.beats} beats in a bar. They will not fit the new bars and the new count-in.`, 'Change it')) return;
     let moveBy = 0;
     const distance = keyDistance(s.key, f.key.value);
-    if (song?.tracks.length && distance) {
+    if (tracks && distance) {
       const answer = await askKeyChange(tidyKey(s.key), f.key.value);
       if (!answer) return;
       if (answer === 'move') moveBy = distance;
@@ -120,34 +169,6 @@ function keyOfSong(value) {
 }
 
 /** Tempo input that clicks at the typed tempo while the cursor is in it. */
-function tempoField(bpm, beats, start) {
-  const now = { bpm: start.bpm, beats: start.beats };
-  const read = () => {
-    if (+bpm.value >= 30 && +bpm.value <= 300) now.bpm = +bpm.value; // "1" and "12" on the way to "120" are not tempos yet
-    if (+beats.value >= 1 && +beats.value <= 12) now.beats = Math.round(+beats.value);
-  };
-  let click = null;
-  const button = h('button.listen', { type: 'button' }), el = h('div.tempo', bpm, button);
-  const show = () => {
-    const on = !!click?.running;
-    button.textContent = on ? '■' : '▶\uFE0E';
-    button.setAttribute('aria-label', on ? 'Stop the click' : 'Hear the click');
-    button.classList.toggle('on', on);
-  };
-  const play = () => { read(); click ??= tempoClick(() => now); click.start(); show(); };
-  const stop = () => { click?.stop(); show(); };
-  bpm.addEventListener('focus', play);
-  for (const i of [bpm, beats]) {
-    i.addEventListener('input', read);
-    i.addEventListener('blur', e => { if (![bpm, beats, button].includes(e.relatedTarget)) stop(); });
-  }
-  button.addEventListener('mousedown', e => e.preventDefault()); // keep the cursor where it is, or leaving the field would stop the click first
-  button.addEventListener('click', () => click?.running ? stop() : play());
-  document.addEventListener('visibilitychange', stop);
-  show();
-  return { el: h('label.field', 'Tempo, BPM', el), close: () => { document.removeEventListener('visibilitychange', stop); click?.close(); } };
-}
-
 function askKeyChange(from, to) {
   return new Promise(resolve => {
     let answer = null;
@@ -240,8 +261,10 @@ async function start() {
 }
 
 // Pick up what the others did when somebody comes back to the tab.
-let seen = Date.now();
+let seen = Date.now(), hiddenAt = 0;
 document.addEventListener('visibilitychange', async () => {
+  if (document.hidden) hiddenAt = Date.now();
+  else if (hiddenAt && Date.now() - hiddenAt > 3600000) newsFrom = null; // away for an hour: a new visit, with its own news
   if (document.hidden || !S.db || Date.now() - seen < 60000 || $('dialog')) return;
   seen = Date.now();
   try {
