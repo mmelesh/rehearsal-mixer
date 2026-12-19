@@ -76,11 +76,9 @@ function songsTab() {
     songs.length ? h('div.list', songs.map(s => songRow(s, () => go({ song: s.id }), null, null, stickersOf(s, since)))) : h('div.empty', h('p', 'No songs yet. Add one and set its tempo. Then everybody can record a part for it.')));
 }
 function songRow(s, open, before, after, stickers = []) {
-  const players = [...new Set(s.tracks.map(t => t.memberId))].map(member);
   const facts = [s.key, `${s.bpm} BPM`, s.beats !== 4 && `${s.beats} beats in a bar`, s.arrangements.length > 1 && `${s.arrangements.length} arrangements`, !s.tracks.length && 'no tracks yet'].filter(Boolean).join(' · ');
   return h('div.item', before, h('button.open', { onclick: open }, h('span.name', s.title), h('span.dim.small.num', facts),
-    stickers.length > 0 && h('span.stickers', stickers.slice(0, 5).map(x => sticker(s, x)), stickers.length > 5 && h('span.dim.small', `+${stickers.length - 5}`))),
-  h('span.who', players.map(m => h('span', { color: m.color }, m.name))), after);
+    stickers.length > 0 && h('span.stickers', stickers.slice(0, 5).map(x => sticker(s, x)), stickers.length > 5 && h('span.dim.small', `+${stickers.length - 5}`))), after);
 }
 
 // ---- stickers on the songs: what the others did lately. What came after this person's last visit is filled in. ----
