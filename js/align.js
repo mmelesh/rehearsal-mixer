@@ -130,10 +130,10 @@ export function openAlign({ engine, ctx, song, bpm, key, color, name, others, me
     if (c) { const at = t => (engine.map.toReal(t) - off) * c.speed + c.delay; drawWave(box, c.buffer, left, left + span, cssColor(colorName), (until - off) * c.speed + c.delay, at); }
     if (song.countBars) marks(box, el === refCanvas);
     if (clapped && el === canvas) ownClaps(box);
-    if (engine.playing) { box.c.fillStyle = '#eceff1'; box.c.fillRect((engine.now() - left) / span * box.w, 0, 2 * box.dpr, box.h); }
+    if (engine.playing) { box.c.fillStyle = '#eceff1'; box.c.fillRect((engine.heard() - left) / span * box.w, 0, 2 * box.dpr, box.h); }
   }
   (function paint() {
-    const t = engine.now();
+    const t = engine.heard();
     if (engine.playing && (t > left + span * 0.9 || t < left)) left = t - span * 0.1;
     const r = engine.channels.get(ref);
     lane(refCanvas, r, others.find(x => x.key === ref)?.color, r?.offset || 0, r?.cut || 0);

@@ -93,12 +93,24 @@ export class Engine {
     for (const c of this.channels.values()) end = Math.max(end, c.offset + (c.buffer.duration - c.delay) / c.speed);
     return end;
   }
-  now() {
-    if (!this.playing) return this.position;
-    const t = this.ctx.currentTime - this.latency;
+  /** The place in the song that is being sent to the sound card. Everything that is scheduled goes by it. */
+  now() { return this.playing ? this.placeAt(this.ctx.currentTime - this.latency) : this.position; }
+  /**
+   * The place in the song that can be heard right now. Sound needs time to get out: some 50 ms on a computer, 200 and
+   * more on Bluetooth headphones. Everything on the screen goes by this, or it would run ahead of the music.
+   */
+  heard() { return this.playing ? this.placeAt(this.ctx.currentTime - this.outputDelay() - this.latency) : this.position; }
+  placeAt(t) {
     let pass = this.passes[0];
     for (const p of this.passes) if (p.t0 <= t) pass = p;
     return pass ? this.map.toSong(Math.min(pass.to, Math.max(pass.from, pass.from + (t - pass.t0) * this.rate))) : this.position;
+  }
+  /** Seconds from the context to the ear, as far as the browser knows. */
+  outputDelay() {
+    const { ctx } = this, s = ctx.getOutputTimestamp?.();
+    let d = s?.performanceTime > 0 ? ctx.currentTime - s.contextTime - (performance.now() - s.performanceTime) / 1000 : NaN;
+    if (!(d >= 0 && d < 1)) d = ctx.outputLatency || ctx.baseLatency || 0; // not every browser tells
+    return Math.min(d, 1);
   }
 
   stretcher(i) {
@@ -166,7 +178,7 @@ export class Engine {
 
   tick() {
     const t = this.ctx.currentTime - this.latency;
-    while (this.passes.length > 1 && this.passes[1].t0 <= t) this.passes.shift();
+    while (this.passes.length > 1 && this.passes[1].t0 <= t - this.outputDelay()) this.passes.shift(); // still needed while it can be heard
     const last = this.passes.at(-1), lastEnd = last.t0 + (last.to - last.from) / this.rate;
     if (this.loop) {
       const a = this.map.toReal(this.loop.a), b = this.map.toReal(this.loop.b);

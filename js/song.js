@@ -145,7 +145,7 @@ class Page {
     this.unsaved = e => { if (this.chords.lyrics.changed) e.preventDefault(); }; // closing the window while the lyrics are being laid out
     addEventListener('beforeunload', this.unsaved);
     let last = performance.now();
-    const frame = now => { const dt = Math.min(0.1, Math.max(0, (now - last) / 1000)); last = now; this.paintHead(); this.timeline.tick(engine.now(), engine.playing, dt); this.raf = requestAnimationFrame(frame); };
+    const frame = now => { const dt = Math.min(0.1, Math.max(0, (now - last) / 1000)); last = now; this.paintHead(); this.timeline.tick(engine.heard(), engine.playing, dt); this.raf = requestAnimationFrame(frame); };
     this.raf = requestAnimationFrame(frame);
   }
   close() {
@@ -162,7 +162,7 @@ class Page {
     removeEventListener('keydown', this.onkey);
     this.lock?.release();
   }
-  get time() { return engine.now(); }
+  get time() { return engine.heard(); }
   get trackEnd() { return engine.length; }
   get loop() { return engine.loop; }
   updated() { songUpdated(); }
@@ -452,7 +452,7 @@ class Page {
   select(range) { this.root.classList.remove('picking'); if (range) this.setLoop(range); else this.paintTransport(); }
   drafted(range) { if (range?.a === this.draft?.a && range?.b === this.draft?.b) return; this.draft = range; this.timeline.repaint(); }
   mark(side) {
-    const n = { ...(engine.loop || this.pending), [side]: engine.now() };
+    const n = { ...(engine.loop || this.pending), [side]: engine.heard() };
     if (n.b - n.a > 0.25) return this.setLoop({ a: n.a, b: n.b });
     this.setLoop(null);
     this.pending = { [side]: n[side] };
@@ -478,8 +478,8 @@ class Page {
     if (this.shown !== engine.playing) this.paintTransport();
     this.placeHeads();
     this.paintCue();
-    this.chords.update(engine.now(), engine.playing);
-    const t = engine.now(), beatNo = Math.floor(t / this.beat + 1e-3), pos = this.chords.grid.posOf(t) + 1e-4, bar = t < this.musicStart - 1e-4 ? 0 : Math.floor(pos) + 1, beatInBar = Math.floor((pos - Math.floor(pos)) * this.chords.grid.beatsAt(pos) + 1e-3) + 1;
+    this.chords.update(engine.heard(), engine.playing);
+    const t = engine.heard(), beatNo = Math.floor(t / this.beat + 1e-3), pos = this.chords.grid.posOf(t) + 1e-4, bar = t < this.musicStart - 1e-4 ? 0 : Math.floor(pos) + 1, beatInBar = Math.floor((pos - Math.floor(pos)) * this.chords.grid.beatsAt(pos) + 1e-3) + 1;
     const now = this.chords.tempo.empty ? '' : `, ${Math.round(this.chords.tempo.tempoAt(t) * this.heardTempo / this.song.bpm)} BPM`; // with tempo marks: what is played right now
     const a = clock(t), b = bar < 1 ? `Count-in${now}` : `Bar ${bar}, beat ${beatInBar}${now}`;
     if (this.clockText.textContent !== a) this.clockText.textContent = a;
@@ -495,7 +495,7 @@ class Page {
     return h('div.cue', { hidden: true }, this.cueInfo, this.cueWord, this.cueBeat, this.cueFirst, this.cueSteps, h('button', { onclick: () => this.toggle() }, 'Stop'));
   }
   paintCue() {
-    const cue = this.recording && engine.playing ? cueAt(this.song, engine.now()) : null, steps = ['listen', 'clap', 'ready', 'play'];
+    const cue = this.recording && engine.playing ? cueAt(this.song, engine.heard()) : null, steps = ['listen', 'clap', 'ready', 'play'];
     if (this.recording && engine.playing && !cue) { this.recording = false; this.chords.showBig(true); } // the count-in is over: go on with the chords
     const state = cue ? `${cue.step} ${cue.beat}` : '';
     if (state === this.cueState) return;
@@ -526,7 +526,7 @@ class Page {
   }
   placeHeads() {
     if (!this.windowMoved) return;
-    const { view, seconds, width } = this.windowMoved, at = (engine.now() - view) / seconds, seen = at >= -0.001 && at <= 1, x = `translateX(${at * width}px)`;
+    const { view, seconds, width } = this.windowMoved, at = (engine.heard() - view) / seconds, seen = at >= -0.001 && at <= 1, x = `translateX(${at * width}px)`;
     for (const head of [this.rulerHead, ...[...this.views.values()].map(v => v.head)]) { head.style.transform = x; head.style.opacity = seen ? 1 : 0; }
   }
   /** Paints the ruler and the waveforms from song time `from` on, across the whole width of their canvases. */
