@@ -21,10 +21,19 @@ export function placeInSong(song, track) {
   return { speed, offset: track.offset / speed, cut: track.cut / speed };
 }
 
-/** What the player should be doing at song time t: { step, beat, barsLeft }, or null once the first bar has been played. */
-export function cueAt(song, t) {
+/**
+ * What to tell the player at song time t, or null from the second beat of the music on:
+ * { step, word, sub, up }. up: 0 while the words have the screen to themselves, 1 when they have made room for the first chord.
+ * recording: with claps. Without, the count-in only leads to the music.
+ */
+export function countdown(song, t, recording) {
   const { beat, bar, clapStart, musicStart } = countIn(song), at = t + 0.001;
-  if (!song.countBars || at >= musicStart + bar) return null;
-  const step = at >= musicStart ? 'play' : at >= clapStart + bar ? 'ready' : at >= clapStart ? 'clap' : 'listen';
-  return { step, beat: Math.floor(at / beat) % song.beats + 1 };
+  if (!song.countBars || at >= musicStart + beat * 1.2) return null;
+  const until = x => Math.ceil((x - at) / beat - 1e-6), ready = Math.min(clapStart + bar, musicStart - beat), start = 'Play in ';
+  if (at >= musicStart) return { step: 'play', word: 'Play', sub: '', up: 1 };
+  if (!recording) return { step: 'ready', word: start + until(musicStart), sub: '', up: 1 };
+  if (at < clapStart) return { step: 'listen', word: 'Listen', sub: `Clap in ${until(clapStart)}`, up: 0 };
+  if (at < ready) return { step: 'clap', word: 'Clap', sub: String(Math.floor((at - clapStart) / beat) + 1), up: 0 };
+  const k = Math.min(1, Math.max(0, (at - ready) / beat - 0.05)); // it moves during the first beat
+  return { step: 'ready', word: start + until(musicStart), sub: '', up: k * k * (3 - 2 * k) };
 }

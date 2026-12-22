@@ -6,7 +6,7 @@ import { importRecording, normalize, encodeMp3, mp3Delay, findClaps } from './au
 import { openAlign, clapsFound } from './align.js';
 import { Timeline } from './timeline.js';
 import { ChordsPanel } from './arrangement.js';
-import { countIn, cueAt, placeByClaps, placeInSong } from './countin.js';
+import { countIn, placeByClaps, placeInSong } from './countin.js';
 import { exactMix, openMix, newChannel } from './mix.js';
 import { Metronome } from './metronome.js';
 import { MAX_SHIFT, keyAt, keyChoices, tidyKey } from './keys.js';
@@ -202,7 +202,6 @@ class Page {
     this.loopPick = h('button', { onclick: () => this.pickLoop(), title: 'Choose bars to repeat' }, 'Loop bars');
     this.loopBtns = h('div.seg', this.loopPick, h('button', { onclick: () => this.mark('a'), title: 'Loop starts here' }, 'A'), h('button', { onclick: () => this.mark('b'), title: 'Loop ends here' }, 'B'), h('button', { onclick: () => this.setLoop(null), title: 'Play the whole song again' }, 'Clear'));
     const ruler = this.ruler();
-    this.cue = this.cueScreen();
     this.chords = new ChordsPanel(this);
     this.timeline.attach(this.chords.stripWave, { tap: false });
     engine.setMap(this.chords.tempo);
@@ -214,7 +213,7 @@ class Page {
       this.chords.line, this.chords.lyrics.line,
       h('div.desk', ruler, this.chords.strip, this.clickRow(), this.groups.map(g => this.channelRow(g)), !this.groups.length && h('div.empty', h('p', this.noTracks())), this.masterRow()),
       this.chords.section,
-      h('div.cols', this.howTo(), h('section', h('h2', 'Saved mixes'), this.mixList()), song.notes && h('section', h('h2', 'Notes'), h('p.notes', song.notes))), this.cue, this.chords.big);
+      h('div.cols', this.howTo(), h('section', h('h2', 'Saved mixes'), this.mixList()), song.notes && h('section', h('h2', 'Notes'), h('p.notes', song.notes))), this.chords.big);
     this.resize.observe(ruler);
     this.applyMix();
     this.load();
@@ -326,6 +325,7 @@ class Page {
         scrollTo({ top: 0 });
         this.toggle();
         this.recording = true;
+        this.chords.view.show(true);
       } }, 'Play for recording')));
   }
 
@@ -433,6 +433,7 @@ class Page {
   }
   toggle() {
     ctx.resume(); // must happen inside the tap itself, or phones keep the sound off
+    if (this.recording) this.chords.view.show(false); // stopped during the count-in: back to the page
     this.recording = false;
     if (engine.playing) { engine.stop(); this.lock?.release(); this.lock = null; } else {
       engine.play().then(() => page === this && this.paintTransport());
@@ -477,39 +478,13 @@ class Page {
   paintHead() {
     if (this.shown !== engine.playing) this.paintTransport();
     this.placeHeads();
-    this.paintCue();
-    this.chords.update(engine.heard(), engine.playing);
+    if (this.recording && engine.playing && engine.heard() > this.musicStart + 2 * this.beat) this.recording = false; // the count-in is over, the screen stays
+    this.chords.update(engine.heard(), engine.playing, this.recording);
     const t = engine.heard(), beatNo = Math.floor(t / this.beat + 1e-3), pos = this.chords.grid.posOf(t) + 1e-4, bar = t < this.musicStart - 1e-4 ? 0 : Math.floor(pos) + 1, beatInBar = Math.floor((pos - Math.floor(pos)) * this.chords.grid.beatsAt(pos) + 1e-3) + 1;
     const now = this.chords.tempo.empty ? '' : `, ${Math.round(this.chords.tempo.tempoAt(t) * this.heardTempo / this.song.bpm)} BPM`; // with tempo marks: what is played right now
     const a = clock(t), b = bar < 1 ? `Count-in${now}` : `Bar ${bar}, beat ${beatInBar}${now}`;
     if (this.clockText.textContent !== a) this.clockText.textContent = a;
     if (this.barText.textContent !== b) this.barText.textContent = b;
-  }
-  /** Big instructions that can be read from where the player stands. */
-  cueScreen() {
-    this.cueWord = h('strong', '');
-    this.cueBeat = h('span.num', '');
-    this.cueSteps = h('ol', ['Listen', 'Clap', 'Get ready', 'Play'].map(s => h('li', s)));
-    this.cueFirst = h('div.first');
-    this.cueInfo = h('div.info.num', '');
-    return h('div.cue', { hidden: true }, this.cueInfo, this.cueWord, this.cueBeat, this.cueFirst, this.cueSteps, h('button', { onclick: () => this.toggle() }, 'Stop'));
-  }
-  paintCue() {
-    const cue = this.recording && engine.playing ? cueAt(this.song, engine.heard()) : null, steps = ['listen', 'clap', 'ready', 'play'];
-    if (this.recording && engine.playing && !cue) { this.recording = false; this.chords.showBig(true); } // the count-in is over: go on with the chords
-    const state = cue ? `${cue.step} ${cue.beat}` : '';
-    if (state === this.cueState) return;
-    this.cueState = state;
-    this.cue.hidden = !cue;
-    if (!cue) return;
-    this.cue.className = `cue ${cue.step}`;
-    this.cueWord.textContent = { listen: 'Listen', clap: 'Clap!', ready: 'Get ready', play: 'Play!' }[cue.step];
-    this.cueBeat.textContent = cue.beat;
-    this.cueInfo.textContent = this.playedIn;
-    const first = cue.step === 'ready' || cue.step === 'play' ? this.chords.firstChord() : null;
-    this.cueFirst.replaceChildren(...(first ? [first] : []));
-    this.cueBeat.animate?.([{ scale: 1.25 }, { scale: 1 }], { duration: 160, easing: 'ease-out' });
-    [...this.cueSteps.children].forEach((li, i) => { li.className = i === steps.indexOf(cue.step) ? 'now' : ''; });
   }
   paintWaves() {
     if (page !== this) return;

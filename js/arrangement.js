@@ -10,6 +10,7 @@ import { tempoMap, marksOf, readMarks, writeMarks, barGrid, readMeters, writeMet
 import { transposeKey } from '../vendor/jazzbook/chords.js';
 import { fits } from './fit.js';
 import { tempoField } from './song.js';
+import { BigView } from './bigview.js';
 
 const JAZZBOOK = 'https://jazzbook.app';
 const OWN = 'own'; // value of "Own chords" in the list of parts
@@ -34,14 +35,16 @@ export class ChordsPanel {
     this.strip = h('div.ch.ruler.parts', { hidden: !this.plan.length }, h('span.dim.small', 'Arrangement'), this.stripWave = h('div.wave'), h('span', ''));
     this.arrangement = h('section.chart');
     this.chords = h('section.chart');
-    this.big = h('div.cue.bigchords', { hidden: true });
+    this.view = new BigView(this);
+    this.big = this.view.el;
     this.lyrics = new LyricsPanel(this);
     this.section = h('div', this.arrangement, this.lyrics.section, this.chords, this.lyrics.tools);
+    this.view.build();
     if (this.harmony) this.buildLine();
     this.segments = this.plan.length ? this.harmony.blocks.map(b => h('button', { color: this.colorOf(b), title: `${this.titleOf(b)}, ${barsText(b.length)}`, onclick: () => this.seekBar(b.at) }, h('span', this.titleOf(b)))) : [];
     this.stripWave.replaceChildren(this.stripTrack = h('div.track', this.segments));
     this.paintKey();
-    if (page.bigOpen) this.showBig(true);
+    if (page.bigOpen) this.view.show(true);
   }
   harmonyOf(plan) { return new Harmony(this.chart, plan, { key: this.page.song.key, beats: this.page.song.beats }); }
   /** Bars the arrangement takes; 0 when there is none. */
@@ -126,16 +129,9 @@ export class ChordsPanel {
     this.nextEl = h('span.next');
     this.placeEl = h('span.dim.num');
     this.soonEl = h('span.soon.grow');
-    this.line.replaceChildren(this.nowEl, this.nextEl, this.noteEl, this.placeEl, this.soonEl, h('button', { onclick: () => this.showBig(true) }, 'Big view'));
-    this.bigNote = h('div.note');
-    this.bigPlace = h('div.place.num');
-    this.bigNow = h('div.current');
-    this.bigNext = h('div.next');
-    this.bigSoon = h('div.soon');
-    this.bigPlay = h('button', { onclick: () => this.page.toggle() });
-    this.big.replaceChildren(this.bigNote, this.bigPlace, this.bigNow, this.bigNext, this.lyrics.big, this.bigSoon, h('div.row', this.bigPlay, h('button', { onclick: () => this.showBig(false) }, 'Close')));
+    this.line.replaceChildren(this.nowEl, this.nextEl, this.noteEl, this.placeEl, this.soonEl, h('button', { onclick: () => this.view.show(true) }, 'Big view'));
     const hasChords = !!this.chart || this.harmony.events.length > 0;
-    for (const el of [this.nowEl, this.bigNow, this.bigNext]) el.hidden = !hasChords;
+    this.nowEl.hidden = !hasChords;
   }
 
   // ---- arrangement: every bar the band plays ----
@@ -392,11 +388,10 @@ export class ChordsPanel {
     const at = this.harmony.whereIs(measure, Math.max(0, this.grid.posOf(this.page.time)));
     if (at !== null) this.seekBar(at); else toast('The arrangement does not play this bar.');
   }
-  showBig(on) { this.page.bigOpen = on && !!this.harmony; this.big.hidden = !this.page.bigOpen; this.state = null; this.lyrics.shown(); }
-  firstChord() { const first = this.harmony?.at(0).now; return first?.chord ? this.symbol(first) : null; }
 
   /** Called for every frame: t is the song time that is heard now. */
-  update(t, playing) {
+  update(t, playing, recording) {
+    this.view.paint(t, playing, recording);
     if (!this.harmony) return;
     const position = this.grid.posOf(t) + 0.002, { now, bar: written, block, nextBlock } = this.harmony.at(position);
     this.lyrics.sing(block ? block.at + Math.floor(position - block.at) : Math.floor(position));
@@ -407,12 +402,13 @@ export class ChordsPanel {
     const inBlock = block ? Math.floor(position - block.at) : 0, left = block ? Math.ceil(block.at + block.length - position) : 0;
     const place = position < 0 ? 'Count-in' : block ? `bar ${inBlock + 1} of ${block.length}` : written ? `bar ${Math.floor(position) + 1}` : this.plan.length ? 'After the end' : '';
     const soon = nextBlock && (position < 0 || left <= 4) ? `${position < 0 ? 'First' : left === 1 ? 'Next bar' : `In ${left} bars`}: ${this.titleOf(nextBlock)}` : '';
-    for (const el of [this.noteEl, this.bigNote]) { el.textContent = block ? this.titleOf(block) : ''; el.hidden = !block; el.style.setProperty('--c', `var(--${block ? this.colorOf(block) : 'white'})`); }
-    for (const el of [this.nowEl, this.bigNow]) el.replaceChildren(now ? this.symbol(now) : h('span.chord.dim', '–'));
-    for (const el of [this.nextEl, this.bigNext]) el.replaceChildren(...(next.length ? [h('span.arrow', '→'), ...next.map(e => this.symbol(e))] : []));
-    this.placeEl.textContent = this.bigPlace.textContent = place;
-    this.soonEl.textContent = this.bigSoon.textContent = soon;
-    this.bigPlay.textContent = playing ? 'Stop' : 'Play';
+    this.noteEl.textContent = block ? this.titleOf(block) : '';
+    this.noteEl.hidden = !block;
+    this.noteEl.style.setProperty('--c', `var(--${block ? this.colorOf(block) : 'white'})`);
+    this.nowEl.replaceChildren(now ? this.symbol(now) : h('span.chord.dim', '–'));
+    this.nextEl.replaceChildren(...(next.length ? [h('span.arrow', '→'), ...next.map(e => this.symbol(e))] : []));
+    this.placeEl.textContent = place;
+    this.soonEl.textContent = soon;
     // With an arrangement its own bars light up, otherwise those of the chart.
     const cell = (block ? this.barCells[block.index]?.[inBlock] : !this.plan.length && written ? this.cells?.[written.measure] : null) || null;
     if (cell !== this.lit) {

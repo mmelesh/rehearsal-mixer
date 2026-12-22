@@ -70,7 +70,7 @@ input:disabled { opacity: .4; pointer-events: none; }
 .playbtn { width: 64px; min-height: 52px; background: var(--raised); font-size: 22px; padding: 0; } .playbtn.on { background: var(--play); border-color: var(--play); color: #07150e; }
 .clock { font: 650 30px/1 var(--cond); font-variant-numeric: tabular-nums; min-width: 92px; } .clock small { display: block; font-size: 15px; font-weight: 500; color: var(--dim); margin-top: 3px; }
 .speed { display: grid; grid-template-columns: auto minmax(90px, 170px) auto 74px; align-items: center; gap: 10px; } .speed b { font: 650 20px/1.1 var(--cond); font-variant-numeric: tabular-nums; } .speed b.moved { color: var(--yellow); } .tempo-now { display: grid; } .tempo-now .back { min-height: 20px; padding: 0; border: 0; background: none; justify-content: start; font: 500 15px/1.2 var(--cond); color: var(--dim); text-decoration: underline; text-underline-offset: 3px; }
-.clicktempo { font: 650 20px var(--cond); min-width: 74px; } .cue .info { font-size: min(9vw, 8vh) !important; line-height: 1.1 !important; font-weight: 700; }
+.clicktempo { font: 650 20px var(--cond); min-width: 74px; }
 .key { display: flex; align-items: center; gap: 10px; } .key .keyname { width: 142px; min-height: 36px; padding: 0 8px; border-radius: 0; border-width: 0 1px; font: 600 17px var(--cond); } .key .keyname.moved { color: var(--yellow); } .key .keyname option { color: var(--ink); background: var(--panel); }
 .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; } .seg button { border: 0; border-radius: 0; min-height: 36px; padding: 0 11px; font-size: 16px; background: none; color: var(--dim); } .seg button[aria-pressed=true] { background: var(--ink); color: #0d0f10; } .seg button:focus-visible { outline-offset: -3px; }
 .desk { position: relative; margin: 0 0 20px; }
@@ -135,15 +135,19 @@ details > summary { cursor: pointer; } summary h2 { display: inline; } details[o
 /* instructions during the count-in, readable from across the room */
 .cue { position: fixed; inset: 0; z-index: 30; display: grid; place-content: center; justify-items: center; gap: 1vh; text-align: center; background: var(--desk); color: var(--ink); font-family: var(--cond); }
 .cue[hidden] { display: none; }
-.cue strong { font-size: min(24vw, 22vh); line-height: 1; font-weight: 800; } .cue .num { font-size: min(34vw, 26vh); line-height: 1; font-weight: 800; }
-.cue ol { list-style: none; display: flex; gap: 8px 22px; flex-wrap: wrap; justify-content: center; margin: 2vh 0; padding: 0; font-size: 22px; opacity: .85; } .cue li.now { display: list-item; min-height: 0; padding: 0; border: 0; font-weight: 800; text-decoration: underline; text-underline-offset: 6px; text-decoration-thickness: 3px; }
-.cue.clap { background: var(--yellow); color: #171300; } .cue.play { background: var(--play); color: #07150e; }
-.cue button { min-width: 120px; }  .cue.clap button, .cue.play button { background: #0002; border-color: #0005; color: inherit; }
+.cue button { min-width: 120px; }
 
-.cue .first { font-size: min(13vw, 11vh); min-height: 1em; }
-.bigchords { gap: 2.5vh; background: #0d0f10; } .bigchords .current { font-size: 1px; } .bigchords .current .chord { font-size: min(36vh, calc(128vw / var(--n))); }
-.bigchords .note { font-size: min(9vw, 7.5vh); } .bigchords .soon { font-size: min(7vw, 5.5vh); line-height: 1.2; min-height: 1.2em; }
-.bigchords .next { font-size: min(10vh, 15vw); line-height: 1; color: var(--dim); min-height: 1em; } .bigchords .place { font-size: 24px !important; color: var(--dim); }
+/* One screen for the count-in and the music. Every row keeps its height, so nothing jumps when its text changes. */
+.bigchords { gap: 1.6vh; grid-template-columns: 100%; align-content: center; background: #0d0f10; animation: bigin .3s ease-out; } @keyframes bigin { from { opacity: 0; } }
+.bigchords .title { display: grid; width: 100%; justify-items: center; align-items: center; height: 9vh; } .bigchords .title > * { grid-area: 1 / 1; } .bigchords .info { font-size: min(9vw, 8vh); line-height: 1.1; font-weight: 700; }
+.bigchords .stage { position: relative; display: grid; justify-items: center; width: 100%; } .bigchords .place { display: grid; align-items: center; height: 8vh; font-size: min(5.5vw, 4vh); color: var(--dim); }
+.bigchords .chords { display: grid; justify-items: center; align-content: start; gap: 1.6vh; height: 43vh; } .bigchords .current { display: grid; align-items: center; height: 31vh; font-size: 1px; } .bigchords .current .chord { font-size: min(31vh, calc(128vw / var(--n))); } .bigchords .current .bare { --n: 3.2; }
+.bigchords .count { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; pointer-events: none; will-change: transform, opacity; } .count strong { font-size: min(22vw, 19vh); line-height: 1; font-weight: 800; white-space: nowrap; transition: color .3s; } .count .num { font-size: min(14vw, 13vh); line-height: 1.1; font-weight: 700; color: var(--dim); }
+.count strong[data-step=clap], .count strong[data-step=clap] + .num { color: var(--yellow); } .count strong[data-step=play] { color: var(--play); }
+.bigchords .road { display: block; width: 100vw; height: clamp(84px, 15vh, 170px); }
+@media (max-height: 480px) { .bigchords .row { position: absolute; top: 8px; right: 12px; } .bigchords .row button { min-width: 0; } .bigchords { gap: 1vh; } }
+.bigchords .note { font-size: min(9vw, 7.5vh); } .bigchords .soon { font-size: min(6vw, 4vh); line-height: 1.2; height: 1.2em; color: var(--dim); }
+.bigchords .next { font-size: min(10vh, 15vw); line-height: 1; color: var(--dim); min-height: 1em; }
 /* lyrics */
 .chart { scroll-margin-top: 140px; }
 textarea.lyrics { min-height: min(420px, 50vh); font-size: 17px; line-height: 1.5; }
@@ -166,7 +170,7 @@ body:has(.wordtools:not([hidden])) #app { padding-bottom: 150px; } body:has(.wor
 .singline .roll { justify-items: start; } .singbig .roll { justify-items: center; gap: 1.2vh; } .singbig .roll p { font-size: clamp(28px, calc(225vw / var(--n)), 9vh); line-height: 1.15; font-weight: 700; }
 .roll p { font: 600 25px/1.2 var(--cond); text-wrap: balance; color: #75818a; transition: color .7s, opacity .7s; } .roll p.roll-now { color: var(--ink); } .roll p.roll-gone, .roll p.roll-far { opacity: 0; } .roll span { transition: color .2s; } .roll.still, .roll.still p, .roll.still span { transition: none; }
 .singbig .wait { font-size: min(7vw, 4.5vh); min-height: 1.2em; line-height: 1.2; }
-.bigchords.sung { gap: 1.8vh; } .bigchords.sung .current .chord { font-size: min(22vh, calc(110vw / var(--n))); } .bigchords.sung .next { font-size: min(7vh, 11vw); } .bigchords.sung .note { font-size: min(7vw, 5vh); } .bigchords.sung .soon { font-size: min(6vw, 4vh); }
+.bigchords.sung { gap: 1vh; } .bigchords.sung .title { height: 6.5vh; } .bigchords.sung .info { font-size: min(8vw, 6vh); } .bigchords.sung .place { height: 6vh; font-size: min(5vw, 3.4vh); } .bigchords.sung .chords { height: 28vh; gap: 1vh; } .bigchords.sung .current { height: 20vh; } .bigchords.sung .current .chord { font-size: min(20vh, calc(110vw / var(--n))); } .bigchords.sung .count strong { font-size: min(20vw, 15vh); } .bigchords.sung .count .num { font-size: min(12vw, 10vh); } .bigchords.sung .road { height: clamp(76px, 13vh, 140px); } .bigchords.sung .next { font-size: min(7vh, 11vw); } .bigchords.sung .note { font-size: min(7vw, 5vh); } .bigchords.sung .soon { font-size: min(5vw, 3vh); }
 
 #update { position: fixed; left: 50%; bottom: calc(16px + env(safe-area-inset-bottom)); translate: -50% 0; z-index: 40; display: flex; align-items: center; gap: 10px; width: min(420px, calc(100vw - 24px)); padding: 10px 10px 10px 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 6px 24px #0009; }
 #update .quiet { padding: 0; width: 42px; font-size: 22px; }
