@@ -10,6 +10,7 @@ import { tempoMap, marksOf, readMarks, writeMarks, barGrid, readMeters, writeMet
 import { transposeKey } from '../vendor/jazzbook/chords.js';
 import { fits } from './fit.js';
 import { chordPad } from './chordpad.js';
+import { notesText } from './notes.js';
 import { tempoField } from './song.js';
 import { BigView } from './bigview.js';
 
@@ -55,7 +56,7 @@ export class ChordsPanel {
   get heardKey() { return this.songKey ? keyAt(this.songKey, this.page.transpose) : ''; }
   symbol(event) {
     const p = this.harmony.symbol(event, this.page.transpose), width = p.root.length + 0.5 * p.acc.length + 0.55 * p.qual.length + (p.bass ? 0.9 * (p.bass.length + 1) : 0);
-    const el = h('span.chord', pieces(p));
+    const el = h('span.chord', { title: event?.chord ? notesText(this.harmony.move(event, this.page.transpose)) : null }, pieces(p));
     el.style.setProperty('--n', Math.max(1.6, width));
     return el;
   }
@@ -239,7 +240,8 @@ export class ChordsPanel {
   /** Shows typed bars as chord symbols, exactly as typed, not transposed. */
   showTyped(look, bars) {
     this.plain ??= new Harmony(null);
-    const one = s => s.hold ? h('span.dim', '/') : h('span.chord', pieces(this.plain.symbol(s.chord ? { chord: s.chord, key: '' } : null, 0)));
+    const spell = bars.length === 1 && bars[0].length <= 4; // the notes below the chords, while there is room for them
+    const one = s => s.hold ? h('span.dim', '/') : h('span.typed', h('span.chord', { title: notesText(s.chord) }, pieces(this.plain.symbol(s.chord ? { chord: s.chord, key: '' } : null, 0))), spell && h('span.notelist', notesText(s.chord)));
     look.replaceChildren(...bars.slice(0, 16).flatMap((slots, i) => [...(i ? [h('span.dim', '|')] : []), ...slots.map(one)]));
   }
 

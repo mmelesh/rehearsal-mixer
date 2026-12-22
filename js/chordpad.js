@@ -2,6 +2,7 @@
 // They follow the word at the cursor, so in "D-7 G7" each chord can be changed on its own.
 import { h } from './ui.js';
 import { parseBar, typedText } from './harmony.js';
+import { notesText } from './notes.js';
 
 /** Qualities as the chart format writes them, with the names shown when the mouse rests on them. */
 const GROUPS = [
@@ -60,7 +61,7 @@ export function chordPad(input, symbol) {
     el.style.minHeight = `${el.offsetHeight}px`; // with the letters alone the window stays as high as it was
     el.replaceChildren(
       h('div.keys.roots', roots.map(x => key(x, word)), groups.length > 0 && h('button.quiet', { type: 'button', onmousedown: e => e.preventDefault(), onclick: () => put(' ', { start: word.end, end: word.end }) }, 'One more chord')),
-      ...groups.map(([label, items]) => h('div.group', h('span.dim.small', label), h('div.keys', items.map(x => key(x, word, { title: x.name, 'aria-label': x.name }))))));
+      ...groups.map(([label, items]) => h('div.group', h('span.dim.small', label), h('div.keys', items.map(x => key(x, word, { title: `${x.name}: ${notesText(parseBar(x.text).slots[0].chord)}`, 'aria-label': x.name }))))));
   };
   input.addEventListener('input', () => { draw(!picked); picked = false; });
   for (const e of ['click', 'keyup', 'focus', 'select']) input.addEventListener(e, () => { if (wordAt(input.value, caret()).start !== at) draw(false); });
