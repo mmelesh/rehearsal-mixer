@@ -192,7 +192,7 @@ body:has(#update) #toast { bottom: calc(92px + env(safe-area-inset-bottom)); }
   .wordtools b { display: none; } .wordtools .inner > .row { gap: 8px; } body:has(.wordtools:not([hidden])) :is(.speed, .key) { display: none; }
   .now .note { grid-area: 2 / 1 / 3 / 3; justify-self: start; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 20px; } .now .num { grid-area: 2 / 3; } .now .soon { grid-area: 3 / 1 / 4 / 4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 }
-@media (max-width: 560px) { .brand { flex: 1 0 100%; } .tabs button { padding: 0 11px; } .songhead h1 { flex: 1 0 100%; } .item:has(.tools) { flex-wrap: wrap; gap: 6px 10px; } .item:has(.tools) .who { order: 5; padding-bottom: 12px; flex: 1 0 100%; max-width: none; justify-content: flex-start; padding-left: 36px; } .two, .three { grid-template-columns: 1fr 1fr; } dialog { padding: 16px; } .who { max-width: 110px; } }
+@media (max-width: 560px) { .brand { flex: 1 0 100%; } .tabs button { padding: 0 11px; } .songhead h1, .songhead > .num { flex: 1 0 100%; } .item:has(.tools) { flex-wrap: wrap; gap: 6px 10px; } .item:has(.tools) .who { order: 5; padding-bottom: 12px; flex: 1 0 100%; max-width: none; justify-content: flex-start; padding-left: 36px; } .two, .three { grid-template-columns: 1fr 1fr; } dialog { padding: 16px; } .who { max-width: 110px; } }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 
 /* arrangements */
@@ -209,3 +209,8 @@ body:has(#update) #toast { bottom: calc(92px + env(safe-area-inset-bottom)); }
 .chordpad .keys button { min-height: 42px; min-width: 46px; padding: 4px 10px; font-size: 21px; } .chordpad .keys button[aria-pressed=true] { background: var(--cyan); border-color: var(--cyan); color: #0d0f10; } .chordpad .roots .quiet { font-size: 16px; } .chordpad .keys sup { font-size: .76em; vertical-align: .32em; } .chordpad .keys .circle sup { font-size: 1.05em; vertical-align: .1em; } .chordpad .keys .off { opacity: .3; }
 @media (max-width: 560px) { .chordpad .group { grid-template-columns: 1fr; } }
 form:has(.chordpad) .end { --edge: 22px; position: sticky; bottom: calc(-1 * var(--edge)); margin: 0 -4px calc(-1 * var(--edge)); padding: 10px 4px var(--edge); background: var(--panel); } @media (max-width: 560px) { form:has(.chordpad) .end { --edge: 16px; } }
+
+/* recording with the microphone */
+.recopen i { display: inline-block; width: 12px; height: 12px; margin-right: 8px; border-radius: 50%; background: var(--red); } .recinfo { font: 650 22px/1.2 var(--cond); } .rectime { font: 700 54px/1 var(--cond); text-align: center; }
+.recbtn { min-height: 76px; font-size: 26px; background: var(--red); border-color: var(--red); color: #1a0506; } .recbtn.on { background: var(--ink); border-color: var(--ink); color: #0d0f10; }
+.level { position: relative; height: 18px; border-radius: 4px; background: #0d0f10; overflow: hidden; } .level i { position: absolute; inset: 0; background: var(--green); transform: scaleX(0); transform-origin: left; } .level i.hot { background: var(--red); } .review { display: grid; gap: 12px; } .review .good { color: var(--green); }
