@@ -203,3 +203,9 @@ body:has(#update) #toast { bottom: calc(92px + env(safe-area-inset-bottom)); }
 /* stickers on the songs: what the others did lately */
 .stickers { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; } .sticker { --c: var(--white); padding: 1px 8px; border: 1px solid var(--c); border-radius: 4px; color: var(--c); font: 650 14px/1.4 var(--cond); white-space: nowrap; }
 .sticker.fresh { background: var(--c); color: #0d0f10; } .item button.open:hover .sticker { filter: brightness(1.12); }
+
+/* chords to choose from, under the field of a bar */
+.chordpad { display: grid; gap: 10px; align-content: start; } .chordpad .group { display: grid; grid-template-columns: 112px 1fr; gap: 4px 10px; align-items: center; } .chordpad .keys { display: flex; flex-wrap: wrap; gap: 6px; }
+.chordpad .keys button { min-height: 42px; min-width: 46px; padding: 4px 10px; font-size: 21px; } .chordpad .keys button[aria-pressed=true] { background: var(--cyan); border-color: var(--cyan); color: #0d0f10; } .chordpad .roots .quiet { font-size: 16px; } .chordpad .keys sup { font-size: .76em; vertical-align: .32em; } .chordpad .keys .circle sup { font-size: 1.05em; vertical-align: .1em; } .chordpad .keys .off { opacity: .3; }
+@media (max-width: 560px) { .chordpad .group { grid-template-columns: 1fr; } }
+form:has(.chordpad) .end { --edge: 22px; position: sticky; bottom: calc(-1 * var(--edge)); margin: 0 -4px calc(-1 * var(--edge)); padding: 10px 4px var(--edge); background: var(--panel); } @media (max-width: 560px) { form:has(.chordpad) .end { --edge: 16px; } }

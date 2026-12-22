@@ -9,6 +9,7 @@ import { LyricsPanel } from './words.js';
 import { tempoMap, marksOf, readMarks, writeMarks, barGrid, readMeters, writeMeters, meterLabel } from './tempo.js';
 import { transposeKey } from '../vendor/jazzbook/chords.js';
 import { fits } from './fit.js';
+import { chordPad } from './chordpad.js';
 import { tempoField } from './song.js';
 import { BigView } from './bigview.js';
 
@@ -227,12 +228,14 @@ export class ChordsPanel {
         }
         d.close();
       });
-    } }, h('h2', `${this.titleOf(b)}, bar ${n + 1}`), field(this.heardKey ? `Chords in ${this.heardKey}` : 'Chords', input), look, err, h('p.dim.small', HELP, ' To write several bars at once put | between them: D-7 | G7 | Cmaj7.'),
+    } }, h('h2', `${this.titleOf(b)}, bar ${n + 1}`), field(this.heardKey ? `Chords in ${this.heardKey}` : 'Chords', input), look, err, this.pad(input), h('p.dim.small', HELP, ' To write several bars at once put | between them: D-7 | G7 | Cmaj7.'),
     written && h('label.check', everywhere, h('span', 'Correct the chart itself', h('span.dim.small', { style: 'display:block' }, 'For a mistake in Jazzbook: the bar changes in every part that uses it. Otherwise only this part changes and gets its own chords.'))),
     h('div.end', h('button', { type: 'button', onclick: () => d.close() }, 'Cancel'), btn)));
     preview();
     input.select();
   }
+  /** The chords to choose from under a field for the chords of a bar. */
+  pad(input) { this.plain ??= new Harmony(null); return chordPad(input, text => h('span.chord', pieces(this.plain.symbol({ chord: parseBars(text).bars[0][0].chord, key: '' }, 0)))); }
   /** Shows typed bars as chord symbols, exactly as typed, not transposed. */
   showTyped(look, bars) {
     this.plain ??= new Harmony(null);
@@ -375,7 +378,7 @@ export class ChordsPanel {
         if (text === barText(original, i, 0, chart.key)) delete edits[i]; else edits[i] = text;
         await keep(edits, 'Bar saved');
       });
-    } }, h('h2', `Bar ${i + 1} of the chart`), field(`Chords in ${keyAt(chartKey(chart), shift)}`, input), look, err, h('p.dim.small', HELP), this.plan.length > 0 && h('p.dim.small', 'The bar changes in every part that takes its chords from the chart.'),
+    } }, h('h2', `Bar ${i + 1} of the chart`), field(`Chords in ${keyAt(chartKey(chart), shift)}`, input), look, err, this.pad(input), h('p.dim.small', HELP), this.plan.length > 0 && h('p.dim.small', 'The bar changes in every part that takes its chords from the chart.'),
     h('div.end', measures[i].edited && h('button.quiet.left', { type: 'button', onclick: e => busy(e.currentTarget, 'Restoring…', () => { const edits = { ...chart.edits }; delete edits[i]; return keep(edits, 'The original chords are back'); }) }, 'Back to the original'),
       h('button', { type: 'button', onclick: () => d.close() }, 'Cancel'), btn)));
     preview();
