@@ -3,7 +3,7 @@ import * as api from './api.js';
 import { S, save, member, bandName, instrumentsOf, arrangementOf, chooseArrangement } from './store.js';
 import { Engine } from './engine.js';
 import { importRecording, normalize, encodeMp3, mp3Delay, findClaps } from './audiofile.js';
-import { openAlign } from './align.js';
+import { openAlign, clapsFound } from './align.js';
 import { Timeline } from './timeline.js';
 import { ChordsPanel } from './arrangement.js';
 import { countIn, cueAt, placeByClaps, placeInSong } from './countin.js';
@@ -637,7 +637,7 @@ class Page {
       if (!bpm) throw new Error('Write the tempo of the recording: a number between 15 and 450.');
       const rec = await importRecording(file.files[0], { stereo: stereo.checked, onStage: s => { stage.textContent = s; } });
       const clap = song.countBars ? findClaps(rec.channels[0], bpm, song.beats) : null;
-      const { offset, cut } = clap === null ? { offset: 0, cut: 0 } : placeByClaps(played, clap); // the claps themselves stay silent in the mix
+      const { offset, cut } = clap === null ? { offset: 0, cut: 0 } : placeByClaps(played, clap.start); // the claps themselves stay silent in the mix
       normalize(rec.channels, clap === null ? 0 : cut - offset);
       stage.textContent = 'Making a small MP3…';
       const mp3 = await encodeMp3(rec.channels, p => { bar.value = p; });
@@ -652,7 +652,7 @@ class Page {
       this.remember();
       songUpdated();
       await this.loadChannel(this.groups.find(g => g.versions.includes(t)));
-      this.align(t.id, clap !== null ? `Found your claps ${clap.toFixed(1)} seconds into the recording and lined them up with the click. Press Play to check.` : `No claps found at ${bpm} BPM. If you played at another tempo, close this window and correct it under ⋯. Otherwise drag your track (the lower one) until it sits right with the others.`);
+      this.align(t.id, clap !== null ? clapsFound(clap, bpm) : `No claps found at ${bpm} BPM. If you played at another tempo, close this window and correct it under ⋯. Otherwise drag your track (the lower one) until your claps stand in the marked bar.`);
     };
     const d = dialog(h('form', { onsubmit: async e => {
       e.preventDefault();

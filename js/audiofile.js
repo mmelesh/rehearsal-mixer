@@ -156,9 +156,13 @@ async function collect(file, v, stbl, { type, freq, ch }) {
   return out.buffer;
 }
 
+/** People rush or drag a little when they clap: claps up to this much faster or slower than the click still count. */
+const DRIFT = [0, -0.02, 0.02, -0.04, 0.04, -0.06, 0.06, -0.08, 0.08];
+
 /**
- * Looks for `claps` evenly spaced claps (one per beat) near the start of the recording.
- * Returns the time of the first one in seconds, or null when nothing convincing is found.
+ * Looks for `claps` evenly spaced claps (one per beat) near the start of the recording. Returns null when nothing
+ * convincing is found, otherwise { start, hits, bpm }: the time at which the first clap belongs on its beat, the times
+ * of the claps as they were clapped, all in seconds, and how fast they were.
  */
 export function findClaps(pcm, bpm, claps = 4, searchSeconds = 60) {
   const hop = Math.round(RATE * 0.004), beat = 60 / bpm;
@@ -189,10 +193,14 @@ export function findClaps(pcm, bpm, claps = 4, searchSeconds = 60) {
   const candidates = [];
   for (let f = 0; f + step * (claps - 1) < frames; f++) {
     if (onset[f] < 0.04 || onset[f] < peakNear(f).best) continue;
-    const hits = [{ best: onset[f], at: f }];
-    for (let k = 1; k < claps; k++) hits.push(peakNear(f + k * step));
-    const weakest = Math.min(...hits.map(h => h.best)), strongest = Math.max(...hits.map(h => h.best));
-    if (weakest < 0.04 || weakest < strongest * 0.12) continue;
+    let hits = null, weakest = 0;
+    for (const drift of DRIFT) {
+      const list = [{ best: onset[f], at: f }];
+      for (let k = 1; k < claps; k++) list.push(peakNear(f + k * step * (1 + drift)));
+      const low = Math.min(...list.map(h => h.best));
+      if (low > weakest * 1.05) { hits = list; weakest = low; } // the tempo of the click comes first, another one has to be clearly better
+    }
+    if (!hits || weakest < 0.04 || weakest < Math.max(...hits.map(h => h.best)) * 0.12) continue;
     // Claps stand alone: anything loud between them means this is music, not a count-in.
     let between = 0;
     for (let k = 0; k < claps - 1; k++) {
@@ -203,9 +211,20 @@ export function findClaps(pcm, bpm, claps = 4, searchSeconds = 60) {
   const top = Math.max(0, ...candidates.map(c => c.score));
   if (top < 0.03) return null;
   const { hits } = candidates.find(c => c.score >= top * 0.5);
-  // People do not clap exactly on the beat, so use the average of all claps rather than the first one.
-  const exact = hits.map((h, k) => attackTime(pcm, h.at * hop) - k * beat);
-  return exact.reduce((a, b) => a + b) / exact.length;
+  return placeClaps(hits.map(h => attackTime(pcm, h.at * hop)), beat);
+}
+
+/**
+ * Where the first clap belongs. Claps scatter around the beat, so the average of all is better than the first one alone.
+ * But who claps steadily too fast or too slow starts on the beat and leaves it bit by bit: then the start of that line counts.
+ */
+export function placeClaps(times, beat) {
+  const n = times.length, mean = times.reduce((a, b) => a + b) / n, mid = (n - 1) / 2;
+  if (n < 3) return { start: mean - mid * beat, hits: times, bpm: 60 / beat };
+  const slope = times.reduce((a, t, k) => a + (k - mid) * (t - mean), 0) / times.reduce((a, _, k) => a + (k - mid) ** 2, 0);
+  const scatter = Math.max(...times.map((t, k) => Math.abs(t - mean - (k - mid) * slope))), away = Math.abs(slope - beat) * (n - 1);
+  const steady = away > 0.04 && away > 3 * scatter;
+  return { start: mean - mid * (steady ? slope : beat), hits: times, bpm: steady ? 60 / slope : 60 / beat };
 }
 
 function attackTime(pcm, around) {
